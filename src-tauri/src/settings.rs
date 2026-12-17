@@ -1,0 +1,229 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_retention_days() -> u32 {
+    20
+}
+
+fn default_update_interval_days() -> u32 {
+    7
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    #[serde(default = "default_true")]
+    pub log_enabled: bool,
+    #[serde(default = "default_retention_days")]
+    pub log_retention_days: u32,
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
+    #[serde(default = "default_update_interval_days")]
+    pub update_check_interval_days: u32,
+    #[serde(default)]
+    pub update_url: String,
+    #[serde(default)]
+    pub last_update_check: u64,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            log_enabled: true,
+            log_retention_days: 20,
+            auto_check_update: true,
+            update_check_interval_days: 7,
+            update_url: String::new(),
+            last_update_check: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub download_url: Option<String>,
+    pub release_notes: Option<String>,
+    pub checked_at: u64,
+}
+
+pub fn app_config_dir() -> Result<PathBuf, String> {
+    let base = dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "无法定位用户配置目录".to_string())?;
+    let dir = base.join("shellx");
+    if !dir.exists() {
+        let legacy_dir = base.join("xdeck");
+        if legacy_dir.exists() {
+            let _ = fs::rename(&legacy_dir, &dir);
+        }
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    Ok(dir)
+}
+
+fn settings_file_path() -> Result<PathBuf, String> {
+    Ok(app_config_dir()?.join("settings.json"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let Ok(path) = settings_file_path() else {
+        return AppSettings::default();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
+    let path = settings_file_path()?;
+    let text = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("序列化设置失败: {e}"))?;
+    fs::write(path, text).map_err(|e| format!("保存设置失败: {e}"))
+}
+
+#[tauri::command]
+pub fn get_app_settings() -> AppSettings {
+    load_settings()
+}
+
+#[tauri::command]
+pub fn save_app_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
+    settings.log_retention_days = settings.log_retention_days.clamp(1, 365);
+    settings.update_check_interval_days = settings.update_check_interval_days.clamp(1, 90);
+    save_settings_to_disk(&settings)?;
+    crate::logger::cleanup_old_logs(settings.log_retention_days);
+    Ok(settings)
+}
+
+fn parse_semver(v: &str) -> (u64, u64, u64) {
+    let cleaned = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = cleaned
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+#[tauri::command]
+pub async fn check_for_updates(url_override: Option<String>) -> Result<UpdateCheckResult, String> {
+    let mut settings = load_settings();
+    let url = url_override
+        .unwrap_or_else(|| settings.update_url.clone())
+        .trim()
+        .to_string();
+    if url.is_empty() {
+        return Err("请先配置更新检查地址（支持 GitHub Releases API 或自定义 JSON）".to_string());
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("更新地址必须以 http:// 或 https:// 开头".to_string());
+    }
+
+    let output = tokio::process::Command::new("curl.exe")
+        .args([
+            "-sSLf",
+            "--max-time",
+            "10",
+            "-H",
+            "User-Agent: ShellX-Updater",
+            "-H",
+            "Accept: application/json",
+            &url,
+        ])
+        .output()
+        .await
+        .map_err(|e| format!("发起更新请求失败: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "获取更新信息失败，请检查网络或地址".to_string()
+        } else {
+            format!("获取更新信息失败: {stderr}")
+        });
+    }
+
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("解析更新响应 JSON 失败: {e}"))?;
+
+    let latest_version = json
+        .get("version")
+        .or_else(|| json.get("tag_name"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "更新响应中缺少 version 或 tag_name 字段".to_string())?
+        .trim()
+        .to_string();
+
+    let download_url = json
+        .get("url")
+        .or_else(|| json.get("downloadUrl"))
+        .or_else(|| json.get("html_url"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let release_notes = json
+        .get("notes")
+        .or_else(|| json.get("body"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let has_update = parse_semver(&latest_version) > parse_semver(&current_version);
+    let checked_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    settings.last_update_check = checked_at;
+    let _ = save_settings_to_disk(&settings);
+    crate::logger::log_info(
+        "UPDATE",
+        &format!("检查更新完成: 当前 {current_version}, 最新 {latest_version}, 可更新={has_update}"),
+    );
+
+    Ok(UpdateCheckResult {
+        current_version,
+        latest_version,
+        has_update,
+        download_url,
+        release_notes,
+        checked_at,
+    })
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("仅支持打开 http/https 链接".to_string());
+    }
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", trimmed])
+        .spawn()
+        .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_app_dir() -> Result<(), String> {
+    let dir = app_config_dir()?;
+    std::process::Command::new("explorer.exe")
+        .arg(dir)
+        .spawn()
+        .map_err(|e| format!("打开软件目录失败: {e}"))?;
+    Ok(())
+}

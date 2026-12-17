@@ -1,0 +1,656 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
+import {
+  FolderOpen,
+  LayoutList,
+  Lock,
+  PanelLeft,
+  Plus,
+  RotateCw,
+  Settings,
+  Terminal as TerminalIcon,
+  X,
+} from "lucide-react";
+import { api } from "./api";
+import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
+import { SessionManagerModal } from "./components/SessionManagerModal";
+import { SessionModal } from "./components/SessionModal";
+import { SessionSidebar } from "./components/SessionSidebar";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { SftpPane } from "./components/SftpPane";
+import { TerminalPane } from "./components/TerminalPane";
+import type { ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
+
+const STARTUP_MANAGER_KEY = "shellx.showManagerOnStartup";
+const CUSTOM_GROUPS_KEY = "shellx.customGroups";
+const BACKUP_DIRTY_KEY = "shellx.backupDirty";
+
+function loadCustomGroups(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_GROUPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export default function App() {
+  const [sessions, setSessions] = useState<SessionConfig[]>([]);
+  const [customGroups, setCustomGroups] = useState<string[]>(loadCustomGroups);
+  const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(() => {
+    return localStorage.getItem(BACKUP_DIRTY_KEY) === "true";
+  });
+  const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
+  const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
+  const [showOnStartup, setShowOnStartup] = useState(() => {
+    return localStorage.getItem(STARTUP_MANAGER_KEY) === "true";
+  });
+  const [managerOpen, setManagerOpen] = useState(() => {
+    return localStorage.getItem(STARTUP_MANAGER_KEY) === "true";
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("transfer");
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+
+  const [locked, setLocked] = useState(false);
+  const [unlockPw, setUnlockPw] = useState("");
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  const handleToggleShowOnStartup = (val: boolean) => {
+    setShowOnStartup(val);
+    localStorage.setItem(STARTUP_MANAGER_KEY, String(val));
+  };
+
+  useEffect(() => {
+    api
+      .masterPasswordStatus()
+      .then((status) => {
+        if (status.enabled && !status.unlocked) {
+          setLocked(true);
+        } else {
+          api.listSessions().then(setSessions).catch(console.error);
+        }
+      })
+      .catch(() => {
+        api.listSessions().then(setSessions).catch(console.error);
+      });
+
+    api
+      .getAppSettings()
+      .then((cfg) => {
+        if (!cfg.autoCheckUpdate || !cfg.updateUrl.trim()) return;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const intervalSec = Math.max(1, cfg.updateCheckIntervalDays) * 86400;
+        if (nowSec - cfg.lastUpdateCheck < intervalSec) return;
+        api
+          .checkForUpdates()
+          .then((res) => {
+            if (res.hasUpdate) setAvailableUpdate(res);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {});
+
+    let unlistenSettings: (() => void) | undefined;
+    listen("app:open-settings", () => {
+      setSettingsInitialTab("transfer");
+      setSettingsOpen(true);
+    }).then((fn) => {
+      unlistenSettings = fn;
+    });
+    return () => {
+      unlistenSettings?.();
+    };
+  }, []);
+
+  const handleUnlock = async () => {
+    setUnlockError(null);
+    try {
+      await api.unlockMasterPassword(unlockPw);
+      setUnlockPw("");
+      setLocked(false);
+      const list = await api.listSessions();
+      setSessions(list);
+    } catch (e) {
+      setUnlockError(String(e));
+    }
+  };
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.tabId === activeTabId) ?? null,
+    [tabs, activeTabId],
+  );
+
+  const existingGroups = useMemo(() => {
+    const set = new Set<string>(["默认分组", ...customGroups]);
+    sessions.forEach((s) => {
+      if (s.group.trim()) set.add(s.group.trim());
+    });
+    return Array.from(set);
+  }, [sessions, customGroups]);
+
+  const markBackupDirty = useCallback(() => {
+    setHasUnsyncedChanges(true);
+    localStorage.setItem(BACKUP_DIRTY_KEY, "true");
+  }, []);
+
+  const clearBackupDirty = useCallback(() => {
+    setHasUnsyncedChanges(false);
+    localStorage.removeItem(BACKUP_DIRTY_KEY);
+  }, []);
+
+  const handleAddGroup = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || customGroups.includes(trimmed)) return;
+    const next = [...customGroups, trimmed];
+    setCustomGroups(next);
+    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(next));
+    markBackupDirty();
+  };
+
+  const handleDeleteGroup = (group: string) => {
+    if (!customGroups.includes(group)) return;
+    const next = customGroups.filter((g) => g !== group);
+    setCustomGroups(next);
+    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(next));
+    markBackupDirty();
+  };
+
+  const openNewSessionModal = (group?: string) => {
+    setEditingSession(null);
+    setNewSessionGroup(group);
+    setModalOpen(true);
+  };
+
+  const handleGitHubRestored = (restoredSessions: SessionConfig[], restoredGroups: string[]) => {
+    setSessions(restoredSessions);
+    const cleaned = restoredGroups.map((g) => g.trim()).filter(Boolean);
+    setCustomGroups(cleaned);
+    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(cleaned));
+    clearBackupDirty();
+  };
+
+  const openSessionTab = useCallback((session: SessionConfig, forceNew = false) => {
+    if (!forceNew) {
+      const existing = tabs.find((t) => t.session.id === session.id);
+      if (existing) {
+        setActiveTabId(existing.tabId);
+        return;
+      }
+    }
+    const tabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const initialMode: TabMode =
+      session.protocol === "ftp" ? "sftp" : session.defaultMode || "shell";
+    const newTab: OpenTab = {
+      tabId,
+      session,
+      mode: initialMode,
+      status: "connecting",
+      sftpActivated: initialMode === "sftp",
+      connectSeq: 1,
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(tabId);
+  }, [tabs]);
+
+  const switchMode = useCallback((tabId: string, mode: TabMode) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId
+          ? { ...t, mode, sftpActivated: t.sftpActivated || mode === "sftp" }
+          : t,
+      ),
+    );
+  }, []);
+
+  const closeTab = async (tabId: string) => {
+    const target = tabs.find((t) => t.tabId === tabId);
+    if (target?.session.protocol === "ftp") {
+      api.ftpDisconnect(tabId).catch(() => {});
+    } else {
+      api.sshDisconnect(tabId).catch(() => {});
+    }
+    setTabs((prev) => {
+      const idx = prev.findIndex((t) => t.tabId === tabId);
+      const next = prev.filter((t) => t.tabId !== tabId);
+      if (activeTabId === tabId) {
+        const fallback = next[Math.min(idx, next.length - 1)]?.tabId ?? null;
+        setActiveTabId(fallback);
+      }
+      return next;
+    });
+  };
+
+  const updateTabStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.tabId === tabId ? { ...t, status, error } : t)),
+    );
+  }, []);
+
+  const reconnectTab = useCallback((tabId: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId
+          ? { ...t, status: "connecting", error: undefined, connectSeq: t.connectSeq + 1 }
+          : t,
+      ),
+    );
+  }, []);
+
+  // F5 => refresh active pane/session without reloading WebView; Alt+1/2/O shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F5") {
+        e.preventDefault();
+        if (locked) return;
+        if (activeTab) {
+          if (activeTab.mode === "sftp") {
+            window.dispatchEvent(
+              new CustomEvent("shellx:refresh-sftp", { detail: { tabId: activeTab.tabId } }),
+            );
+          } else if (activeTab.status === "disconnected") {
+            reconnectTab(activeTab.tabId);
+          }
+        } else {
+          api.listSessions().then(setSessions).catch(console.error);
+        }
+        return;
+      }
+      if (!e.altKey) return;
+      if (e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        setManagerOpen((v) => !v);
+        return;
+      }
+      if (!activeTabId) return;
+      if (e.key === "1") {
+        e.preventDefault();
+        switchMode(activeTabId, "shell");
+      } else if (e.key === "2") {
+        e.preventDefault();
+        switchMode(activeTabId, "sftp");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, activeTabId, locked, switchMode, reconnectTab]);
+
+  const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
+    const updated = await api.upsertSession(session);
+    setSessions(updated);
+    markBackupDirty();
+    setModalOpen(false);
+    setEditingSession(null);
+    setNewSessionGroup(undefined);
+
+    const saved =
+      updated.find((s) => s.id === session.id) ?? updated[updated.length - 1] ?? session;
+
+    // Sync updated properties to any already-open tabs for this session
+    if (saved.id) {
+      setTabs((prev) =>
+        prev.map((t) => (t.session.id === saved.id ? { ...t, session: saved } : t)),
+      );
+    }
+
+    if (connectNow) {
+      openSessionTab(saved);
+    }
+  };
+
+  const handleRenameSession = async (session: SessionConfig, newName: string) => {
+    const updatedSession: SessionConfig = { ...session, name: newName };
+    const updated = await api.upsertSession(updatedSession);
+    setSessions(updated);
+    markBackupDirty();
+    setTabs((prev) =>
+      prev.map((t) => (t.session.id === session.id ? { ...t, session: updatedSession } : t)),
+    );
+  };
+
+  const handleDuplicate = async (session: SessionConfig) => {
+    const copy: SessionConfig = {
+      ...session,
+      id: "",
+      name: `${session.name} (副本)`,
+    };
+    const updated = await api.upsertSession(copy);
+    setSessions(updated);
+    markBackupDirty();
+  };
+
+  const handleDelete = async (session: SessionConfig) => {
+    const confirmed = await ask(`确定删除会话「${session.name}」吗？`, {
+      title: "确认删除",
+      kind: "warning",
+      okLabel: "删除",
+      cancelLabel: "取消",
+    });
+    if (!confirmed) return;
+    const updated = await api.deleteSession(session.id);
+    setSessions(updated);
+    markBackupDirty();
+  };
+
+  return (
+    <div className="app-frame">
+      <header className="top-toolbar">
+        <div className="toolbar-group">
+          <button
+            className="toolbar-btn"
+            onClick={() => setManagerOpen(true)}
+            title="会话管理窗口 (Alt+O)"
+          >
+            <LayoutList size={15} />
+            <span>会话管理</span>
+          </button>
+          <button
+            className="toolbar-btn"
+            onClick={() => openNewSessionModal()}
+            title="新建连接"
+          >
+            <Plus size={15} />
+            <span>新建</span>
+          </button>
+
+          <span className="toolbar-sep" />
+
+          <button
+            className={`toolbar-btn ${sidebarOpen ? "active" : ""}`}
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? "隐藏左侧会话栏" : "显示左侧会话栏"}
+          >
+            <PanelLeft size={15} />
+            <span>会话栏</span>
+          </button>
+
+          <span className="toolbar-sep" />
+
+          <button
+            className="toolbar-btn"
+            onClick={() => {
+              setSettingsInitialTab("transfer");
+              setSettingsOpen(true);
+            }}
+            title="传输并发、过滤规则、日志、主控密码与自动更新设置"
+          >
+            <Settings size={15} />
+            <span>设置</span>
+          </button>
+
+          {availableUpdate && (
+            <button
+              className="update-badge-btn"
+              onClick={() => {
+                setSettingsInitialTab("update");
+                setSettingsOpen(true);
+              }}
+              title="点击查看新版本详情"
+            >
+              发现新版本 v{availableUpdate.latestVersion}
+            </button>
+          )}
+        </div>
+
+        <div className="toolbar-hint">
+          <span>Alt+O 会话管理</span>
+          <span>·</span>
+          <span>Alt+1/2 切换 Shell / SFTP</span>
+        </div>
+      </header>
+
+      <div className="app-shell">
+        {sidebarOpen && (
+          <SessionSidebar
+            sessions={sessions}
+            customGroups={customGroups}
+            onConnect={(s) => openSessionTab(s, false)}
+            onConnectNewTab={(s) => openSessionTab(s, true)}
+            onEdit={(s) => {
+              setEditingSession(s);
+              setNewSessionGroup(undefined);
+              setModalOpen(true);
+            }}
+            onRename={handleRenameSession}
+            onDuplicate={handleDuplicate}
+            onDelete={handleDelete}
+            onAddGroup={handleAddGroup}
+            onDeleteGroup={handleDeleteGroup}
+            onAddSession={openNewSessionModal}
+          />
+        )}
+
+        <main className="workspace">
+          <div className="tab-bar">
+            {tabs.map((tab) => (
+              <div
+                key={tab.tabId}
+                className={`host-tab ${tab.tabId === activeTabId ? "active" : ""}`}
+                onClick={() => setActiveTabId(tab.tabId)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeTab(tab.tabId);
+                  }
+                }}
+              >
+                <span className={`status-dot ${tab.status}`} />
+                <span className="host-tab-title">{tab.session.name}</span>
+                <button
+                  className="icon-btn"
+                  style={{ width: 18, height: 18 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(tab.tabId);
+                  }}
+                  title="关闭标签"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+
+            <button
+              className="icon-btn"
+              onClick={() => setManagerOpen(true)}
+              title="打开会话 (Alt+O)"
+            >
+              <Plus size={15} />
+            </button>
+          </div>
+
+        {activeTab ? (
+          <>
+            <div className="mode-bar">
+              <div className="mode-switch">
+                {activeTab.session.protocol !== "ftp" && (
+                  <button
+                    className={`mode-btn ${activeTab.mode === "shell" ? "active" : ""}`}
+                    onClick={() => switchMode(activeTab.tabId, "shell")}
+                    title="切换到 SSH 终端 (Alt+1)"
+                  >
+                    <TerminalIcon size={14} />
+                    Shell 终端
+                  </button>
+                )}
+                <button
+                  className={`mode-btn ${activeTab.mode === "sftp" ? "active" : ""}`}
+                  onClick={() => switchMode(activeTab.tabId, "sftp")}
+                  title="切换到文件管理 (Alt+2)"
+                >
+                  <FolderOpen size={14} />
+                  {activeTab.session.protocol === "ftp" ? "FTP 文件" : "SFTP 文件"}
+                </button>
+              </div>
+
+              <div className="mode-info">
+                <span className="mode-host">
+                  {activeTab.session.username}@{activeTab.session.host}:{activeTab.session.port}
+                </span>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => reconnectTab(activeTab.tabId)}
+                  title="重新连接当前会话"
+                >
+                  <RotateCw size={12} />
+                  重连
+                </button>
+              </div>
+            </div>
+
+            <div className="tab-body">
+              {tabs.map((tab) => {
+                const isActive = tab.tabId === activeTabId;
+                return (
+                  <div
+                    key={tab.tabId}
+                    className={`pane-slot ${isActive ? "" : "hidden"}`}
+                  >
+                    {tab.session.protocol !== "ftp" && (
+                      <TerminalPane
+                        tabId={tab.tabId}
+                        session={tab.session}
+                        visible={isActive && tab.mode === "shell"}
+                        status={tab.status}
+                        error={tab.error}
+                        connectSeq={tab.connectSeq}
+                        onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                        onReconnect={() => reconnectTab(tab.tabId)}
+                      />
+                    )}
+                    <SftpPane
+                      tabId={tab.tabId}
+                      session={tab.session}
+                      visible={isActive && tab.mode === "sftp"}
+                      activated={tab.sftpActivated}
+                      status={tab.status}
+                      error={tab.error}
+                      connectSeq={tab.connectSeq}
+                      onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="empty-state">
+            <h2>ShellX · SSH &amp; SFTP 工作台</h2>
+            <p>
+              在左侧双击已有会话即可连接；连接后在顶部标签内一键切换 <strong>Shell 终端</strong> 与{" "}
+              <strong>SFTP 双栏文件传输</strong>（快捷键 <code>Alt+1</code> / <code>Alt+2</code>）。
+            </p>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="btn" onClick={() => setManagerOpen(true)}>
+                <LayoutList size={14} />
+                会话管理 (Alt+O)
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => openNewSessionModal()}
+              >
+                <Plus size={14} />
+                新建连接
+              </button>
+            </div>
+          </div>
+        )}
+        </main>
+      </div>
+
+      {managerOpen && (
+        <SessionManagerModal
+          sessions={sessions}
+          showOnStartup={showOnStartup}
+          onToggleShowOnStartup={handleToggleShowOnStartup}
+          onClose={() => setManagerOpen(false)}
+          onConnect={(s) => openSessionTab(s, false)}
+          onAdd={() => openNewSessionModal()}
+          onEdit={(s) => {
+            setEditingSession(s);
+            setNewSessionGroup(undefined);
+            setModalOpen(true);
+          }}
+          onDuplicate={handleDuplicate}
+          onDelete={handleDelete}
+        />
+      )}
+
+      {modalOpen && (
+        <SessionModal
+          initial={editingSession}
+          defaultGroup={newSessionGroup}
+          existingGroups={existingGroups}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingSession(null);
+            setNewSessionGroup(undefined);
+          }}
+          onSave={handleSaveSession}
+        />
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsInitialTab}
+        initialUpdateResult={availableUpdate}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateFound={(res) => setAvailableUpdate(res)}
+      />
+
+      {!locked && (
+        <GitHubAccountWidget
+          customGroups={customGroups}
+          hasUnsyncedChanges={hasUnsyncedChanges}
+          onBackedUp={clearBackupDirty}
+          onRestored={handleGitHubRestored}
+        />
+      )}
+
+      {locked && (
+        <div className="modal-backdrop" style={{ zIndex: 200 }}>
+          <div className="modal" style={{ width: 380 }}>
+            <div className="modal-header">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <Lock size={15} />
+                输入主控密码解锁
+              </span>
+            </div>
+            <div className="modal-body">
+              <div className="form-field">
+                <label>主控密码</label>
+                <input
+                  type="password"
+                  value={unlockPw}
+                  onChange={(e) => setUnlockPw(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleUnlock();
+                  }}
+                  placeholder="请输入主控密码"
+                  autoFocus
+                />
+              </div>
+              {unlockError && <div className="settings-notice err">{unlockError}</div>}
+            </div>
+            <div className="modal-footer">
+              <button className="btn btn-primary" onClick={handleUnlock}>
+                解锁
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

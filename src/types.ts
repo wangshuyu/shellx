@@ -1,0 +1,119 @@
+export type Protocol = "ssh" | "ftp";
+export type TabMode = "shell" | "sftp";
+export type ConnStatus = "connecting" | "connected" | "disconnected";
+
+export interface SessionConfig {
+  id: string;
+  name: string;
+  group: string;
+  protocol: Protocol;
+  defaultMode: TabMode;
+  host: string;
+  port: number;
+  username: string;
+  authType: "password" | "key";
+  password?: string;
+  privateKeyPath?: string;
+  passphrase?: string;
+  startDirectory?: string;
+  startDirectoryLocal?: string;
+}
+
+export interface OpenTab {
+  tabId: string;
+  session: SessionConfig;
+  mode: TabMode;
+  status: ConnStatus;
+  error?: string;
+  sftpActivated: boolean;
+  connectSeq: number;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modified: number;
+  permissions: string;
+}
+
+export interface DirListing {
+  path: string;
+  entries: FileEntry[];
+}
+
+export interface TransferProgress {
+  transferId: string;
+  tabId: string;
+  direction: "upload" | "download";
+  fileName: string;
+  transferred: number;
+  total: number;
+  done: boolean;
+  error?: string;
+}
+
+export interface AppSettings {
+  logEnabled: boolean;
+  logRetentionDays: number;
+  autoCheckUpdate: boolean;
+  updateCheckIntervalDays: number;
+  updateUrl: string;
+  lastUpdateCheck: number;
+}
+
+export interface LogInfo {
+  logDir: string;
+  fileCount: number;
+  totalBytes: number;
+  recentLines: string;
+}
+
+export interface MasterPasswordStatus {
+  enabled: boolean;
+  unlocked: boolean;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  downloadUrl?: string;
+  releaseNotes?: string;
+  checkedAt: number;
+}
+
+export interface GitHubStatus {
+  loggedIn: boolean;
+  login?: string;
+  name?: string;
+  avatarUrl?: string;
+  gistId?: string;
+  lastBackupAt?: number;
+}
+
+export interface DeviceCodeInfo {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  interval: number;
+  expiresIn: number;
+}
+
+export interface DevicePollResult {
+  status: "pending" | "authorized";
+  slowDown: boolean;
+  account?: GitHubStatus;
+}
+
+export interface GitHubBackupResult {
+  account: GitHubStatus;
+  sessionCount: number;
+}
+
+export interface GitHubRestoreResult {
+  sessions: SessionConfig[];
+  customGroups: string[];
+  updatedAt: number;
+}

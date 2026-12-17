@@ -1,0 +1,132 @@
+mod ftp;
+mod github;
+mod logger;
+mod settings;
+mod sftp;
+mod ssh;
+mod store;
+
+use ftp::FtpState;
+use ssh::AppState;
+use store::MasterKeyState;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WindowEvent};
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .manage(FtpState::default())
+        .manage(MasterKeyState::default())
+        .setup(|app| {
+            let app_settings = settings::load_settings();
+            logger::cleanup_old_logs(app_settings.log_retention_days);
+            logger::log_info("APP", &format!("ShellX v{} 启动", env!("CARGO_PKG_VERSION")));
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "系统设置", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 ShellX", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &settings_item, &quit_item])?;
+
+            let mut builder = TrayIconBuilder::with_id("shellx-tray")
+                .menu(&menu)
+                .tooltip("ShellX — SSH & SFTP")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
+                    "settings" => {
+                        show_main_window(app);
+                        let _ = app.emit("app:open-settings", ());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                builder = builder.icon(icon.clone());
+            }
+
+            builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            store::list_sessions,
+            store::upsert_session,
+            store::delete_session,
+            store::master_password_status,
+            store::unlock_master_password,
+            store::set_master_password,
+            store::remove_master_password,
+            settings::get_app_settings,
+            settings::save_app_settings,
+            settings::check_for_updates,
+            settings::open_external_url,
+            settings::open_app_dir,
+            github::github_status,
+            github::github_start_device_flow,
+            github::github_poll_device_flow,
+            github::github_logout,
+            github::github_backup_sessions,
+            github::github_restore_sessions,
+            logger::get_log_info,
+            logger::clear_logs,
+            logger::open_log_dir,
+            ssh::ssh_connect,
+            ssh::ssh_write,
+            ssh::ssh_resize,
+            ssh::ssh_disconnect,
+            sftp::sftp_list,
+            sftp::sftp_mkdir,
+            sftp::sftp_rename,
+            sftp::sftp_delete,
+            sftp::sftp_upload,
+            sftp::sftp_download,
+            sftp::sftp_upload_dir,
+            sftp::sftp_download_dir,
+            sftp::sftp_copy,
+            sftp::open_in_notepad,
+            ftp::ftp_connect,
+            ftp::ftp_disconnect,
+            ftp::ftp_list,
+            ftp::ftp_mkdir,
+            ftp::ftp_rename,
+            ftp::ftp_delete,
+            ftp::ftp_upload,
+            ftp::ftp_download,
+            ftp::ftp_upload_dir,
+            ftp::ftp_download_dir,
+            sftp::local_list,
+            sftp::local_mkdir,
+            sftp::local_rename,
+            sftp::local_delete,
+            sftp::local_copy,
+            sftp::open_in_explorer,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running ShellX");
+}
