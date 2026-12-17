@@ -84,6 +84,7 @@ pub fn run() {
             store::remove_master_password,
             settings::get_app_settings,
             settings::save_app_settings,
+            settings::patch_app_settings,
             settings::check_for_updates,
             settings::open_external_url,
             settings::open_app_dir,

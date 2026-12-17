@@ -20,58 +20,126 @@ import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SftpPane } from "./components/SftpPane";
 import { TerminalPane } from "./components/TerminalPane";
-import type { ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
+import type { AppSettings, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
 
-const STARTUP_MANAGER_KEY = "shellx.showManagerOnStartup";
-const CUSTOM_GROUPS_KEY = "shellx.customGroups";
-const BACKUP_DIRTY_KEY = "shellx.backupDirty";
-const SIDEBAR_WIDTH_KEY = "shellx.sidebarWidth";
 const DEFAULT_SIDEBAR_WIDTH = 256;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 520;
 
-function loadCustomGroups(): string[] {
+const LEGACY_KEYS = [
+  "shellx.showManagerOnStartup",
+  "shellx.customGroups",
+  "shellx.backupDirty",
+  "shellx.sidebarWidth",
+  "shellx.showHidden",
+  "shellx.localHiddenPaths",
+  "shellx.sftpSplitRatio",
+  "shellx.transferPanelHeight",
+  "shellx.transferConcurrency",
+  "shellx.transferExcludeRules",
+] as const;
+
+function buildLegacyMigrationPatch(cfg: AppSettings): Partial<AppSettings> | null {
   try {
-    const raw = localStorage.getItem(CUSTOM_GROUPS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+    const patch: Partial<AppSettings> = {};
+    let hasLegacy = false;
+
+    const rawGroups = localStorage.getItem("shellx.customGroups");
+    if (rawGroups && cfg.customGroups.length === 0) {
+      const parsed = JSON.parse(rawGroups);
+      if (Array.isArray(parsed)) {
+        const groups = parsed.filter((g): g is string => typeof g === "string" && g.trim().length > 0);
+        if (groups.length > 0) {
+          patch.customGroups = groups;
+          hasLegacy = true;
+        }
+      }
+    }
+
+    const rawHidden = localStorage.getItem("shellx.localHiddenPaths");
+    if (rawHidden && Object.keys(cfg.localHiddenPaths).length === 0) {
+      const parsed = JSON.parse(rawHidden);
+      const map: Record<string, string> = {};
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string") map[item.replace(/[\\/]+$/, "").toLowerCase()] = item;
+        }
+      } else if (parsed && typeof parsed === "object") {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string") map[k.replace(/[\\/]+$/, "").toLowerCase()] = v;
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        patch.localHiddenPaths = map;
+        hasLegacy = true;
+      }
+    }
+
+    const rawExclude = localStorage.getItem("shellx.transferExcludeRules");
+    if (rawExclude && !cfg.transferExcludeRules) {
+      patch.transferExcludeRules = rawExclude;
+      hasLegacy = true;
+    }
+
+    const rawConc = Number(localStorage.getItem("shellx.transferConcurrency"));
+    if (Number.isInteger(rawConc) && rawConc >= 1 && rawConc <= 6 && cfg.transferConcurrency === 3 && rawConc !== 3) {
+      patch.transferConcurrency = rawConc;
+      hasLegacy = true;
+    }
+
+    if (localStorage.getItem("shellx.showHidden") === "false" && cfg.showHidden) {
+      patch.showHidden = false;
+      hasLegacy = true;
+    }
+
+    const rawSplit = Number(localStorage.getItem("shellx.sftpSplitRatio"));
+    if (Number.isFinite(rawSplit) && rawSplit >= 20 && rawSplit <= 80 && cfg.sftpSplitRatio === 50 && rawSplit !== 50) {
+      patch.sftpSplitRatio = rawSplit;
+      hasLegacy = true;
+    }
+
+    const rawTransferH = Number(localStorage.getItem("shellx.transferPanelHeight"));
+    if (Number.isFinite(rawTransferH) && rawTransferH >= 80 && rawTransferH <= 480 && cfg.transferPanelHeight === 190 && rawTransferH !== 190) {
+      patch.transferPanelHeight = Math.round(rawTransferH);
+      hasLegacy = true;
+    }
+
+    const rawSidebarW = Number(localStorage.getItem("shellx.sidebarWidth"));
+    if (Number.isFinite(rawSidebarW) && rawSidebarW >= MIN_SIDEBAR_WIDTH && rawSidebarW <= MAX_SIDEBAR_WIDTH && cfg.sidebarWidth === DEFAULT_SIDEBAR_WIDTH && rawSidebarW !== DEFAULT_SIDEBAR_WIDTH) {
+      patch.sidebarWidth = Math.round(rawSidebarW);
+      hasLegacy = true;
+    }
+
+    if (localStorage.getItem("shellx.showManagerOnStartup") === "true" && !cfg.showManagerOnStartup) {
+      patch.showManagerOnStartup = true;
+      hasLegacy = true;
+    }
+
+    if (localStorage.getItem("shellx.backupDirty") === "true" && !cfg.backupDirty) {
+      patch.backupDirty = true;
+      hasLegacy = true;
+    }
+
+    return hasLegacy ? patch : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
-  const [customGroups, setCustomGroups] = useState<string[]>(loadCustomGroups);
-  const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(() => {
-    return localStorage.getItem(BACKUP_DIRTY_KEY) === "true";
-  });
+  const [customGroups, setCustomGroups] = useState<string[]>([]);
+  const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
-      if (Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH) {
-        return saved;
-      }
-    } catch {
-      // ignore
-    }
-    return DEFAULT_SIDEBAR_WIDTH;
-  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
-  const [showOnStartup, setShowOnStartup] = useState(() => {
-    return localStorage.getItem(STARTUP_MANAGER_KEY) === "true";
-  });
-  const [managerOpen, setManagerOpen] = useState(() => {
-    return localStorage.getItem(STARTUP_MANAGER_KEY) === "true";
-  });
+  const [showOnStartup, setShowOnStartup] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("transfer");
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
@@ -82,7 +150,7 @@ export default function App() {
 
   const handleToggleShowOnStartup = (val: boolean) => {
     setShowOnStartup(val);
-    localStorage.setItem(STARTUP_MANAGER_KEY, String(val));
+    api.patchAppSettings({ showManagerOnStartup: val }).catch(console.error);
   };
 
   const handleSidebarResizeStart = (e: ReactMouseEvent) => {
@@ -108,11 +176,7 @@ export default function App() {
       window.removeEventListener("mouseup", onMouseUp);
       document.body.style.cursor = "";
       setResizingSidebar(false);
-      try {
-        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(latestWidth)));
-      } catch {
-        // ignore
-      }
+      api.patchAppSettings({ sidebarWidth: Math.round(latestWidth) }).catch(console.error);
     };
 
     window.addEventListener("mousemove", onMouseMove);
@@ -121,11 +185,7 @@ export default function App() {
 
   const resetSidebarWidth = () => {
     setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
-    } catch {
-      // ignore
-    }
+    api.patchAppSettings({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH }).catch(console.error);
   };
 
   useEffect(() => {
@@ -144,7 +204,24 @@ export default function App() {
 
     api
       .getAppSettings()
-      .then((cfg) => {
+      .then(async (initialCfg) => {
+        let cfg = initialCfg;
+        const migrationPatch = buildLegacyMigrationPatch(cfg);
+        if (migrationPatch) {
+          try {
+            cfg = await api.patchAppSettings(migrationPatch);
+            for (const key of LEGACY_KEYS) localStorage.removeItem(key);
+          } catch {
+            // ignore
+          }
+        }
+        setCustomGroups(cfg.customGroups.map((g) => g.trim()).filter(Boolean));
+        setHasUnsyncedChanges(cfg.backupDirty);
+        setSidebarWidth(cfg.sidebarWidth);
+        setShowOnStartup(cfg.showManagerOnStartup);
+        if (cfg.showManagerOnStartup) setManagerOpen(true);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: cfg }));
+
         if (!cfg.autoCheckUpdate || !cfg.updateUrl.trim()) return;
         const nowSec = Math.floor(Date.now() / 1000);
         const intervalSec = Math.max(1, cfg.updateCheckIntervalDays) * 86400;
@@ -198,12 +275,12 @@ export default function App() {
 
   const markBackupDirty = useCallback(() => {
     setHasUnsyncedChanges(true);
-    localStorage.setItem(BACKUP_DIRTY_KEY, "true");
+    api.patchAppSettings({ backupDirty: true }).catch(console.error);
   }, []);
 
   const clearBackupDirty = useCallback(() => {
     setHasUnsyncedChanges(false);
-    localStorage.removeItem(BACKUP_DIRTY_KEY);
+    api.patchAppSettings({ backupDirty: false }).catch(console.error);
   }, []);
 
   const handleAddGroup = (name: string) => {
@@ -211,16 +288,16 @@ export default function App() {
     if (!trimmed || customGroups.includes(trimmed)) return;
     const next = [...customGroups, trimmed];
     setCustomGroups(next);
-    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(next));
-    markBackupDirty();
+    api.patchAppSettings({ customGroups: next, backupDirty: true }).catch(console.error);
+    setHasUnsyncedChanges(true);
   };
 
   const handleDeleteGroup = (group: string) => {
     if (!customGroups.includes(group)) return;
     const next = customGroups.filter((g) => g !== group);
     setCustomGroups(next);
-    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(next));
-    markBackupDirty();
+    api.patchAppSettings({ customGroups: next, backupDirty: true }).catch(console.error);
+    setHasUnsyncedChanges(true);
   };
 
   const openNewSessionModal = (group?: string) => {
@@ -233,8 +310,8 @@ export default function App() {
     setSessions(restoredSessions);
     const cleaned = restoredGroups.map((g) => g.trim()).filter(Boolean);
     setCustomGroups(cleaned);
-    localStorage.setItem(CUSTOM_GROUPS_KEY, JSON.stringify(cleaned));
-    clearBackupDirty();
+    setHasUnsyncedChanges(false);
+    api.patchAppSettings({ customGroups: cleaned, backupDirty: false }).catch(console.error);
   };
 
   const openSessionTab = useCallback((session: SessionConfig, forceNew = false) => {

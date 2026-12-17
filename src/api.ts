@@ -30,6 +30,8 @@ export const api = {
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   saveAppSettings: (settings: AppSettings) =>
     invoke<AppSettings>("save_app_settings", { settings }),
+  patchAppSettings: (patch: Partial<AppSettings>) =>
+    invoke<AppSettings>("patch_app_settings", { patch }),
   checkForUpdates: (urlOverride?: string) =>
     invoke<UpdateCheckResult>("check_for_updates", { urlOverride: urlOverride ?? null }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +14,22 @@ fn default_retention_days() -> u32 {
 
 fn default_update_interval_days() -> u32 {
     7
+}
+
+fn default_transfer_concurrency() -> u32 {
+    3
+}
+
+fn default_sftp_split_ratio() -> f64 {
+    50.0
+}
+
+fn default_transfer_panel_height() -> u32 {
+    190
+}
+
+fn default_sidebar_width() -> u32 {
+    256
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +47,26 @@ pub struct AppSettings {
     pub update_url: String,
     #[serde(default)]
     pub last_update_check: u64,
+    #[serde(default = "default_transfer_concurrency")]
+    pub transfer_concurrency: u32,
+    #[serde(default)]
+    pub transfer_exclude_rules: String,
+    #[serde(default)]
+    pub local_hidden_paths: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub show_hidden: bool,
+    #[serde(default = "default_sftp_split_ratio")]
+    pub sftp_split_ratio: f64,
+    #[serde(default = "default_transfer_panel_height")]
+    pub transfer_panel_height: u32,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
+    #[serde(default)]
+    pub show_manager_on_startup: bool,
+    #[serde(default)]
+    pub custom_groups: Vec<String>,
+    #[serde(default)]
+    pub backup_dirty: bool,
 }
 
 impl Default for AppSettings {
@@ -41,6 +78,16 @@ impl Default for AppSettings {
             update_check_interval_days: 7,
             update_url: String::new(),
             last_update_check: 0,
+            transfer_concurrency: 3,
+            transfer_exclude_rules: String::new(),
+            local_hidden_paths: BTreeMap::new(),
+            show_hidden: true,
+            sftp_split_ratio: 50.0,
+            transfer_panel_height: 190,
+            sidebar_width: 256,
+            show_manager_on_startup: false,
+            custom_groups: Vec::new(),
+            backup_dirty: false,
         }
     }
 }
@@ -92,6 +139,19 @@ pub fn save_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("保存设置失败: {e}"))
 }
 
+fn normalize_settings(settings: &mut AppSettings) {
+    settings.log_retention_days = settings.log_retention_days.clamp(1, 365);
+    settings.update_check_interval_days = settings.update_check_interval_days.clamp(1, 90);
+    settings.transfer_concurrency = settings.transfer_concurrency.clamp(1, 6);
+    settings.sftp_split_ratio = if settings.sftp_split_ratio.is_finite() {
+        settings.sftp_split_ratio.clamp(20.0, 80.0)
+    } else {
+        50.0
+    };
+    settings.transfer_panel_height = settings.transfer_panel_height.clamp(80, 480);
+    settings.sidebar_width = settings.sidebar_width.clamp(180, 520);
+}
+
 #[tauri::command]
 pub fn get_app_settings() -> AppSettings {
     load_settings()
@@ -99,11 +159,27 @@ pub fn get_app_settings() -> AppSettings {
 
 #[tauri::command]
 pub fn save_app_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
-    settings.log_retention_days = settings.log_retention_days.clamp(1, 365);
-    settings.update_check_interval_days = settings.update_check_interval_days.clamp(1, 90);
+    normalize_settings(&mut settings);
     save_settings_to_disk(&settings)?;
     crate::logger::cleanup_old_logs(settings.log_retention_days);
     Ok(settings)
+}
+
+#[tauri::command]
+pub fn patch_app_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
+    let mut base = serde_json::to_value(load_settings())
+        .map_err(|e| format!("序列化当前设置失败: {e}"))?;
+    if let (Some(base_obj), Some(patch_obj)) = (base.as_object_mut(), patch.as_object()) {
+        for (k, v) in patch_obj {
+            base_obj.insert(k.clone(), v.clone());
+        }
+    }
+    let mut merged: AppSettings =
+        serde_json::from_value(base).map_err(|e| format!("合并设置失败: {e}"))?;
+    normalize_settings(&mut merged);
+    save_settings_to_disk(&merged)?;
+    crate::logger::cleanup_old_logs(merged.log_retention_days);
+    Ok(merged)
 }
 
 fn parse_semver(v: &str) -> (u64, u64, u64) {

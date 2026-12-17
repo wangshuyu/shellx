@@ -14,8 +14,6 @@ import type { AppSettings, LogInfo, UpdateCheckResult } from "../types";
 
 export type SettingsTab = "transfer" | "logs" | "security" | "update";
 
-const TRANSFER_CONCURRENCY_KEY = "shellx.transferConcurrency";
-const TRANSFER_EXCLUDE_RULES_KEY = "shellx.transferExcludeRules";
 const COMMON_EXCLUDE_PRESETS = [
   "node_modules",
   ".git",
@@ -58,6 +56,16 @@ export function SettingsModal({
     updateCheckIntervalDays: 7,
     updateUrl: "",
     lastUpdateCheck: 0,
+    transferConcurrency: 3,
+    transferExcludeRules: "",
+    localHiddenPaths: {},
+    showHidden: true,
+    sftpSplitRatio: 50,
+    transferPanelHeight: 190,
+    sidebarWidth: 256,
+    showManagerOnStartup: false,
+    customGroups: [],
+    backupDirty: false,
   });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -84,40 +92,38 @@ export function SettingsModal({
     setConfirmPw("");
     if (initialUpdateResult) setUpdateResult(initialUpdateResult);
 
-    try {
-      const savedConc = Number(localStorage.getItem(TRANSFER_CONCURRENCY_KEY));
-      setTransferConcurrency(
-        Number.isInteger(savedConc) && savedConc >= 1 && savedConc <= 6 ? savedConc : 3,
-      );
-      setExcludeRulesText(localStorage.getItem(TRANSFER_EXCLUDE_RULES_KEY) ?? "");
-    } catch {
-      setTransferConcurrency(3);
-      setExcludeRulesText("");
-    }
-
-    api.getAppSettings().then(setSettings).catch(() => {});
+    api
+      .getAppSettings()
+      .then((cfg) => {
+        setSettings(cfg);
+        setTransferConcurrency(cfg.transferConcurrency);
+        setExcludeRulesText(cfg.transferExcludeRules);
+      })
+      .catch(() => {});
     api.masterPasswordStatus().then((s) => setMasterEnabled(s.enabled)).catch(() => {});
     refreshLogs();
   }, [open, initialTab, initialUpdateResult]);
 
   const updateConcurrency = (n: number) => {
     setTransferConcurrency(n);
-    try {
-      localStorage.setItem(TRANSFER_CONCURRENCY_KEY, String(n));
-    } catch {
-      // ignore
-    }
-    window.dispatchEvent(new Event("shellx:transfer-settings-changed"));
+    api
+      .patchAppSettings({ transferConcurrency: n })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
   };
 
   const updateExcludeRulesText = (text: string) => {
     setExcludeRulesText(text);
-    try {
-      localStorage.setItem(TRANSFER_EXCLUDE_RULES_KEY, text);
-    } catch {
-      // ignore
-    }
-    window.dispatchEvent(new Event("shellx:transfer-settings-changed"));
+    api
+      .patchAppSettings({ transferExcludeRules: text })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
   };
 
   const addPresetRule = (rule: string) => {
@@ -144,8 +150,15 @@ export function SettingsModal({
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
     try {
-      const saved = await api.saveAppSettings(next);
+      const saved = await api.patchAppSettings({
+        logEnabled: next.logEnabled,
+        logRetentionDays: next.logRetentionDays,
+        autoCheckUpdate: next.autoCheckUpdate,
+        updateCheckIntervalDays: next.updateCheckIntervalDays,
+        updateUrl: next.updateUrl,
+      });
       setSettings(saved);
+      window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
       setNotice({ kind: "ok", text: "设置已保存" });
     } catch (e) {
       setNotice({ kind: "err", text: String(e) });
@@ -206,7 +219,11 @@ export function SettingsModal({
     setNotice(null);
     setCheckingUpdate(true);
     try {
-      await api.saveAppSettings(settings);
+      await api.patchAppSettings({
+        autoCheckUpdate: settings.autoCheckUpdate,
+        updateCheckIntervalDays: settings.updateCheckIntervalDays,
+        updateUrl: settings.updateUrl,
+      });
       const res = await api.checkForUpdates(settings.updateUrl);
       setUpdateResult(res);
       if (res.hasUpdate) {

@@ -287,17 +287,6 @@ export function SessionSidebar({
                 <Copy size={13} />
                 复制
               </button>
-              <button
-                className="ctx-item danger"
-                onClick={() => {
-                  const target = menu.session;
-                  setMenu(null);
-                  onDelete(target);
-                }}
-              >
-                <Trash2 size={13} />
-                删除
-              </button>
               <div className="ctx-sep" />
               <button
                 className="ctx-item"
@@ -313,27 +302,7 @@ export function SessionSidebar({
             </>
           )}
 
-          {menu.kind === "group" && (
-            <>
-              {renderNewSubmenu(menu.group)}
-              {menu.count === 0 && (
-                <>
-                  <div className="ctx-sep" />
-                  <button
-                    className="ctx-item danger"
-                    onClick={() => {
-                      const group = menu.group;
-                      setMenu(null);
-                      onDeleteGroup(group);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    删除空目录
-                  </button>
-                </>
-              )}
-            </>
-          )}
+          {menu.kind === "group" && renderNewSubmenu(menu.group)}
 
           {menu.kind === "blank" && renderNewSubmenu()}
 
@@ -348,6 +317,40 @@ export function SessionSidebar({
             <FolderOpen size={13} />
             在资源管理器中打开
           </button>
+
+          {menu.kind === "session" && (
+            <>
+              <div className="ctx-sep" />
+              <button
+                className="ctx-item danger"
+                onClick={() => {
+                  const target = menu.session;
+                  setMenu(null);
+                  onDelete(target);
+                }}
+              >
+                <Trash2 size={13} />
+                删除
+              </button>
+            </>
+          )}
+
+          {menu.kind === "group" && menu.count === 0 && (
+            <>
+              <div className="ctx-sep" />
+              <button
+                className="ctx-item danger"
+                onClick={() => {
+                  const group = menu.group;
+                  setMenu(null);
+                  onDeleteGroup(group);
+                }}
+              >
+                <Trash2 size={13} />
+                删除空目录
+              </button>
+            </>
+          )}
         </div>
       )}
 

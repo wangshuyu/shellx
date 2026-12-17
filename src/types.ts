@@ -61,6 +61,16 @@ export interface AppSettings {
   updateCheckIntervalDays: number;
   updateUrl: string;
   lastUpdateCheck: number;
+  transferConcurrency: number;
+  transferExcludeRules: string;
+  localHiddenPaths: Record<string, string>;
+  showHidden: boolean;
+  sftpSplitRatio: number;
+  transferPanelHeight: number;
+  sidebarWidth: number;
+  showManagerOnStartup: boolean;
+  customGroups: string[];
+  backupDirty: boolean;
 }
 
 export interface LogInfo {

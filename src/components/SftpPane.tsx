@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { ConnStatus, FileEntry, SessionConfig, TransferProgress } from "../types";
+import type { AppSettings, ConnStatus, FileEntry, SessionConfig, TransferProgress } from "../types";
 
 interface Props {
   tabId: string;
@@ -105,13 +105,6 @@ function joinRemote(base: string, name: string): string {
   return base === "/" ? `/${name}` : `${base.replace(/\/+$/, "")}/${name}`;
 }
 
-const SHOW_HIDDEN_KEY = "shellx.showHidden";
-const LOCAL_HIDDEN_PATHS_KEY = "shellx.localHiddenPaths";
-const SPLIT_RATIO_KEY = "shellx.sftpSplitRatio";
-const TRANSFER_HEIGHT_KEY = "shellx.transferPanelHeight";
-const TRANSFER_CONCURRENCY_KEY = "shellx.transferConcurrency";
-const TRANSFER_EXCLUDE_RULES_KEY = "shellx.transferExcludeRules";
-
 function isHiddenEntry(name: string): boolean {
   return name.startsWith(".") && name !== "." && name !== "..";
 }
@@ -120,37 +113,22 @@ function normalizeLocalKey(path: string): string {
   return path.replace(/[\\/]+$/, "").toLowerCase();
 }
 
-function loadLocalHiddenMap(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(LOCAL_HIDDEN_PATHS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      const map: Record<string, string> = {};
-      for (const item of parsed) {
-        if (typeof item === "string") map[normalizeLocalKey(item)] = item;
-      }
-      return map;
-    }
-    if (parsed && typeof parsed === "object") {
-      const map: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === "string") map[normalizeLocalKey(k)] = v;
-      }
-      return map;
-    }
-    return {};
-  } catch {
-    return {};
+function normalizeHiddenMap(raw: Record<string, string> | undefined): Record<string, string> {
+  if (!raw) return {};
+  const map: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string") map[normalizeLocalKey(k)] = v;
   }
+  return map;
 }
 
-function saveLocalHiddenMap(map: Record<string, string>): void {
-  try {
-    localStorage.setItem(LOCAL_HIDDEN_PATHS_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage errors
-  }
+function persistSettingsPatch(patch: Partial<AppSettings>): void {
+  api
+    .patchAppSettings(patch)
+    .then((saved) => {
+      window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+    })
+    .catch(console.error);
 }
 
 function getBaseName(p: string): string {
@@ -223,25 +201,9 @@ export function SftpPane({
   const localAnchorRef = useRef<string | null>(null);
   const remoteAnchorRef = useRef<string | null>(null);
   const justDraggedRef = useRef(false);
-  const [splitRatio, setSplitRatio] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(SPLIT_RATIO_KEY));
-      if (Number.isFinite(saved) && saved >= 20 && saved <= 80) return saved;
-    } catch {
-      // ignore
-    }
-    return 50;
-  });
+  const [splitRatio, setSplitRatio] = useState<number>(50);
   const [resizingSplit, setResizingSplit] = useState(false);
-  const [transferHeight, setTransferHeight] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(TRANSFER_HEIGHT_KEY));
-      if (Number.isFinite(saved) && saved >= 80 && saved <= 480) return saved;
-    } catch {
-      // ignore
-    }
-    return 190;
-  });
+  const [transferHeight, setTransferHeight] = useState<number>(190);
   const [resizingTransfer, setResizingTransfer] = useState(false);
   const [marquee, setMarquee] = useState<{
     left: number;
@@ -266,50 +228,33 @@ export function SftpPane({
   } | null>(null);
   const deleteCancelRef = useRef(false);
   const [syncBrowse, setSyncBrowse] = useState(false);
-  const [showHidden, setShowHidden] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(SHOW_HIDDEN_KEY) !== "false";
-    } catch {
-      return true;
-    }
-  });
-  const [localHiddenMap, setLocalHiddenMap] = useState<Record<string, string>>(loadLocalHiddenMap);
+  const [showHidden, setShowHidden] = useState<boolean>(true);
+  const [localHiddenMap, setLocalHiddenMap] = useState<Record<string, string>>({});
   const [showManualHidden, setShowManualHidden] = useState(false);
   const [hiddenManagerOpen, setHiddenManagerOpen] = useState(false);
-  const [transferConcurrency, setTransferConcurrency] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem(TRANSFER_CONCURRENCY_KEY));
-      if (Number.isInteger(saved) && saved >= 1 && saved <= 6) return saved;
-    } catch {
-      // ignore
-    }
-    return 3;
-  });
-  const [excludeRulesText, setExcludeRulesText] = useState<string>(() => {
-    try {
-      return localStorage.getItem(TRANSFER_EXCLUDE_RULES_KEY) ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [transferConcurrency, setTransferConcurrency] = useState<number>(3);
+  const [excludeRulesText, setExcludeRulesText] = useState<string>("");
 
   useEffect(() => {
-    const syncTransferSettings = () => {
-      try {
-        const saved = Number(localStorage.getItem(TRANSFER_CONCURRENCY_KEY));
-        setTransferConcurrency(
-          Number.isInteger(saved) && saved >= 1 && saved <= 6 ? saved : 3,
-        );
-        setExcludeRulesText(localStorage.getItem(TRANSFER_EXCLUDE_RULES_KEY) ?? "");
-      } catch {
-        // ignore
-      }
+    const applySettings = (cfg: AppSettings) => {
+      setSplitRatio(cfg.sftpSplitRatio);
+      setTransferHeight(cfg.transferPanelHeight);
+      setShowHidden(cfg.showHidden);
+      setLocalHiddenMap(normalizeHiddenMap(cfg.localHiddenPaths));
+      setTransferConcurrency(cfg.transferConcurrency);
+      setExcludeRulesText(cfg.transferExcludeRules);
     };
-    window.addEventListener("shellx:transfer-settings-changed", syncTransferSettings);
-    window.addEventListener("storage", syncTransferSettings);
+
+    api.getAppSettings().then(applySettings).catch(() => {});
+
+    const onSettingsChanged = (e: Event) => {
+      const detail = (e as CustomEvent<AppSettings>).detail;
+      if (detail) applySettings(detail);
+      else api.getAppSettings().then(applySettings).catch(() => {});
+    };
+    window.addEventListener("shellx:settings-changed", onSettingsChanged);
     return () => {
-      window.removeEventListener("shellx:transfer-settings-changed", syncTransferSettings);
-      window.removeEventListener("storage", syncTransferSettings);
+      window.removeEventListener("shellx:settings-changed", onSettingsChanged);
     };
   }, []);
 
@@ -330,11 +275,7 @@ export function SftpPane({
   const toggleShowHidden = () => {
     setShowHidden((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem(SHOW_HIDDEN_KEY, String(next));
-      } catch {
-        // ignore storage errors
-      }
+      persistSettingsPatch({ showHidden: next });
       return next;
     });
   };
@@ -345,7 +286,7 @@ export function SftpPane({
       const next = { ...prev };
       if (key in next) delete next[key];
       else next[key] = path;
-      saveLocalHiddenMap(next);
+      persistSettingsPatch({ localHiddenPaths: next });
       return next;
     });
   };
@@ -358,14 +299,14 @@ export function SftpPane({
         if (hide) next[key] = path;
         else delete next[key];
       }
-      saveLocalHiddenMap(next);
+      persistSettingsPatch({ localHiddenPaths: next });
       return next;
     });
   };
 
   const clearLocalHiddenPaths = () => {
     setLocalHiddenMap({});
-    saveLocalHiddenMap({});
+    persistSettingsPatch({ localHiddenPaths: {} });
   };
 
   const sortedLocal = useMemo(() => {
@@ -1071,11 +1012,7 @@ export function SftpPane({
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
       setResizingSplit(false);
-      try {
-        localStorage.setItem(SPLIT_RATIO_KEY, latestRatio.toFixed(2));
-      } catch {
-        // ignore
-      }
+      persistSettingsPatch({ sftpSplitRatio: Number(latestRatio.toFixed(2)) });
     };
 
     window.addEventListener("mousemove", onMouseMove);
@@ -1084,11 +1021,7 @@ export function SftpPane({
 
   const resetSplitRatio = () => {
     setSplitRatio(50);
-    try {
-      localStorage.setItem(SPLIT_RATIO_KEY, "50");
-    } catch {
-      // ignore
-    }
+    persistSettingsPatch({ sftpSplitRatio: 50 });
   };
 
   const handleTransferSplitterMouseDown = (e: React.MouseEvent) => {
@@ -1109,11 +1042,7 @@ export function SftpPane({
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
       setResizingTransfer(false);
-      try {
-        localStorage.setItem(TRANSFER_HEIGHT_KEY, String(latestHeight));
-      } catch {
-        // ignore
-      }
+      persistSettingsPatch({ transferPanelHeight: latestHeight });
     };
 
     window.addEventListener("mousemove", onMouseMove);
@@ -1122,11 +1051,7 @@ export function SftpPane({
 
   const resetTransferHeight = () => {
     setTransferHeight(190);
-    try {
-      localStorage.setItem(TRANSFER_HEIGHT_KEY, "190");
-    } catch {
-      // ignore
-    }
+    persistSettingsPatch({ transferPanelHeight: 190 });
   };
 
   const openContextMenu = (
@@ -1820,34 +1745,20 @@ export function SftpPane({
               </button>
             );
           })()}
-          {ctxTargets.length > 0 && (
+          {ctxTargets.length > 0 && <div className="ctx-sep" />}
+          {ctxTargets.length === 1 && (
             <>
-              <div className="ctx-sep" />
-              {ctxTargets.length === 1 && (
-                <button
-                  className="ctx-item"
-                  onClick={() => {
-                    const { side } = ctxMenu;
-                    const entry = ctxTargets[0];
-                    setCtxMenu(null);
-                    handleRename(side, entry);
-                  }}
-                >
-                  <Pencil size={13} />
-                  重命名
-                </button>
-              )}
               <button
-                className="ctx-item danger"
+                className="ctx-item"
                 onClick={() => {
                   const { side } = ctxMenu;
-                  const targets = [...ctxTargets];
+                  const entry = ctxTargets[0];
                   setCtxMenu(null);
-                  handleDeleteMany(side, targets);
+                  handleRename(side, entry);
                 }}
               >
-                <Trash2 size={13} />
-                {ctxTargets.length > 1 ? `删除 (${ctxTargets.length} 项)` : "删除"}
+                <Pencil size={13} />
+                重命名
               </button>
               <div className="ctx-sep" />
             </>
@@ -1903,6 +1814,23 @@ export function SftpPane({
               >
                 <Eye size={13} />
                 管理排除文件 ({hiddenEntriesList.length})
+              </button>
+            </>
+          )}
+          {ctxTargets.length > 0 && (
+            <>
+              <div className="ctx-sep" />
+              <button
+                className="ctx-item danger"
+                onClick={() => {
+                  const { side } = ctxMenu;
+                  const targets = [...ctxTargets];
+                  setCtxMenu(null);
+                  handleDeleteMany(side, targets);
+                }}
+              >
+                <Trash2 size={13} />
+                {ctxTargets.length > 1 ? `删除 (${ctxTargets.length} 项)` : "删除"}
               </button>
             </>
           )}
