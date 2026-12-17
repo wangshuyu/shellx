@@ -1,0 +1,813 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowLeftRight,
+  CalendarClock,
+  Compass,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Globe,
+  Keyboard,
+  LayoutList,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Timer,
+  Trash2,
+} from "lucide-react";
+import { api } from "../api";
+import type { AppSettings, LogInfo, UpdateCheckResult } from "../types";
+
+export type SettingsTab = "general" | "transfer" | "logs" | "security" | "update";
+
+const COMMON_EXCLUDE_PRESETS = [
+  "node_modules",
+  ".git",
+  "__pycache__",
+  "*.pdb",
+  "*.log",
+  ".DS_Store",
+  "target",
+  "dist",
+];
+
+interface Props {
+  visible: boolean;
+  activeCategory: SettingsTab;
+  onCategoryChange: (tab: SettingsTab) => void;
+  initialUpdateResult?: UpdateCheckResult | null;
+  onUpdateFound?: (res: UpdateCheckResult) => void;
+  showOnStartup: boolean;
+  onToggleShowOnStartup: (val: boolean) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDateTime(unixSec: number): string {
+  if (!unixSec) return "尚未检查";
+  const d = new Date(unixSec * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`settings-switch ${checked ? "on" : ""}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="settings-switch-text">{checked ? "开" : "关"}</span>
+      <span className="settings-switch-track">
+        <span className="settings-switch-thumb" />
+      </span>
+    </button>
+  );
+}
+
+const NAV_ITEMS: { id: SettingsTab; label: string; icon: typeof Compass }[] = [
+  { id: "general", label: "常规", icon: Compass },
+  { id: "transfer", label: "传输设置", icon: ArrowLeftRight },
+  { id: "logs", label: "日志管理", icon: FileText },
+  { id: "security", label: "主控密码", icon: ShieldCheck },
+  { id: "update", label: "更新", icon: Download },
+];
+
+export function SettingsPane({
+  visible,
+  activeCategory,
+  onCategoryChange,
+  initialUpdateResult = null,
+  onUpdateFound,
+  showOnStartup,
+  onToggleShowOnStartup,
+}: Props) {
+  const [transferConcurrency, setTransferConcurrency] = useState<number>(3);
+  const [excludeRulesText, setExcludeRulesText] = useState<string>("");
+  const [settings, setSettings] = useState<AppSettings>({
+    logEnabled: true,
+    logRetentionDays: 20,
+    autoCheckUpdate: true,
+    updateCheckIntervalDays: 7,
+    updateUrl: "",
+    lastUpdateCheck: 0,
+    transferConcurrency: 3,
+    transferExcludeRules: "",
+    localHiddenPaths: {},
+    showHidden: true,
+    sftpSplitRatio: 50,
+    transferPanelHeight: 190,
+    sidebarWidth: 256,
+    showManagerOnStartup: false,
+    customGroups: [],
+    backupDirty: false,
+  });
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Logs state
+  const [logInfo, setLogInfo] = useState<LogInfo | null>(null);
+  const [loadingLog, setLoadingLog] = useState(false);
+
+  // Master password state
+  const [masterEnabled, setMasterEnabled] = useState(false);
+  const [currentPw, setCurrentPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+
+  // Update state
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+
+  const refreshLogs = async () => {
+    setLoadingLog(true);
+    try {
+      const info = await api.getLogInfo(200);
+      setLogInfo(info);
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    } finally {
+      setLoadingLog(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    setNotice(null);
+    setCurrentPw("");
+    setNewPw("");
+    setConfirmPw("");
+    if (initialUpdateResult) setUpdateResult(initialUpdateResult);
+
+    api
+      .getAppSettings()
+      .then((cfg) => {
+        setSettings(cfg);
+        setTransferConcurrency(cfg.transferConcurrency);
+        setExcludeRulesText(cfg.transferExcludeRules);
+      })
+      .catch(() => {});
+    api.masterPasswordStatus().then((s) => setMasterEnabled(s.enabled)).catch(() => {});
+    refreshLogs();
+  }, [visible, initialUpdateResult]);
+
+  const updateConcurrency = (n: number) => {
+    setTransferConcurrency(n);
+    api
+      .patchAppSettings({ transferConcurrency: n })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+  };
+
+  const updateExcludeRulesText = (text: string) => {
+    setExcludeRulesText(text);
+    api
+      .patchAppSettings({ transferExcludeRules: text })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+  };
+
+  const addPresetRule = (rule: string) => {
+    const existing = excludeRulesText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (existing.some((r) => r.toLowerCase() === rule.toLowerCase())) return;
+    updateExcludeRulesText([...existing, rule].join("\n"));
+  };
+
+  const handleSaveSettings = async (next: AppSettings, silent = false) => {
+    setSettings(next);
+    try {
+      const saved = await api.patchAppSettings({
+        logEnabled: next.logEnabled,
+        logRetentionDays: next.logRetentionDays,
+        autoCheckUpdate: next.autoCheckUpdate,
+        updateCheckIntervalDays: next.updateCheckIntervalDays,
+        updateUrl: next.updateUrl,
+      });
+      setSettings(saved);
+      window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      if (!silent) setNotice({ kind: "ok", text: "设置已保存" });
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await api.clearLogs();
+      await refreshLogs();
+      setNotice({ kind: "ok", text: "已清空全部日志文件" });
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    }
+  };
+
+  const handleSetMasterPassword = async () => {
+    setNotice(null);
+    if (newPw.trim().length < 6) {
+      setNotice({ kind: "err", text: "新主控密码长度不能少于 6 位" });
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setNotice({ kind: "err", text: "两次输入的新密码不一致" });
+      return;
+    }
+    try {
+      await api.setMasterPassword(masterEnabled ? currentPw : null, newPw);
+      setMasterEnabled(true);
+      setCurrentPw("");
+      setNewPw("");
+      setConfirmPw("");
+      setNotice({ kind: "ok", text: "主控密码已生效，所有会话密码已加密存储" });
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    }
+  };
+
+  const handleRemoveMasterPassword = async () => {
+    setNotice(null);
+    if (!currentPw) {
+      setNotice({ kind: "err", text: "请输入当前主控密码以取消保护" });
+      return;
+    }
+    try {
+      await api.removeMasterPassword(currentPw);
+      setMasterEnabled(false);
+      setCurrentPw("");
+      setNewPw("");
+      setConfirmPw("");
+      setNotice({ kind: "ok", text: "已取消主控密码保护" });
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setNotice(null);
+    setCheckingUpdate(true);
+    try {
+      await api.patchAppSettings({
+        autoCheckUpdate: settings.autoCheckUpdate,
+        updateCheckIntervalDays: settings.updateCheckIntervalDays,
+        updateUrl: settings.updateUrl,
+      });
+      const res = await api.checkForUpdates(settings.updateUrl);
+      setUpdateResult(res);
+      setSettings((prev) => ({ ...prev, lastUpdateCheck: res.checkedAt }));
+      if (res.hasUpdate) {
+        onUpdateFound?.(res);
+        setNotice({ kind: "ok", text: `发现新版本 v${res.latestVersion}` });
+      } else {
+        setNotice({ kind: "ok", text: `当前已是最新版本 (v${res.currentVersion})` });
+      }
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  if (!visible) return null;
+
+  return (
+    <div className="settings-page">
+      <aside className="settings-nav" aria-label="设置分类">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeCategory === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`settings-nav-item ${active ? "active" : ""}`}
+              onClick={() => {
+                onCategoryChange(item.id);
+                setNotice(null);
+              }}
+            >
+              <Icon size={15} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </aside>
+
+      <section className="settings-content">
+        <div className="settings-content-inner">
+          {notice && (
+            <div className={`settings-notice ${notice.kind}`}>{notice.text}</div>
+          )}
+
+          {activeCategory === "general" && (
+            <>
+              <h2 className="settings-section-title">常规</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <LayoutList size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">启动时打开会话管理器</div>
+                    <div className="settings-card-desc">
+                      应用启动后自动弹出全部会话列表，方便快速选择并连接主机。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <ToggleSwitch
+                    checked={showOnStartup}
+                    onChange={onToggleShowOnStartup}
+                    label="启动时打开会话管理器"
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <FolderOpen size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">本地配置与数据目录</div>
+                    <div className="settings-card-desc">
+                      查看 sessions.json、settings.json 与加密凭据所在的本地目录。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => api.openAppDir().catch(console.error)}
+                  >
+                    <FolderOpen size={13} />
+                    打开目录
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Keyboard size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">内置快捷键</div>
+                    <div className="settings-card-desc">
+                      避免与终端内 Ctrl 组合键冲突，全局视图切换统一使用 Alt 快捷键。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-shortcut-grid">
+                  <div className="settings-shortcut-item">
+                    <span>打开/关闭会话管理</span>
+                    <kbd>Alt + O</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>显示/隐藏左侧会话栏</span>
+                    <kbd>Alt + B</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>切换 Shell 终端视图</span>
+                    <kbd>Alt + 1</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>切换 SFTP 文件视图</span>
+                    <kbd>Alt + 2</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>切换 Shell + SFTP 分屏</span>
+                    <kbd>Alt + 3</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>显示/隐藏底部日志面板</span>
+                    <kbd>Alt + L</kbd>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeCategory === "transfer" && (
+            <>
+              <h2 className="settings-section-title">传输设置</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <SlidersHorizontal size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">文件夹并发传输数</div>
+                    <div className="settings-card-desc">
+                      递归上传、下载或本地复制目录时的最大并发文件数（SFTP / 本地复制生效）。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <div className="concurrency-group">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`concurrency-btn ${transferConcurrency === n ? "active" : ""}`}
+                        onClick={() => updateConcurrency(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-head">
+                  <div className="settings-card-left">
+                    <div className="settings-card-icon">
+                      <ArrowLeftRight size={16} />
+                    </div>
+                    <div className="settings-card-info">
+                      <div className="settings-card-title">文件过滤规则</div>
+                      <div className="settings-card-desc">
+                        传输文件夹时自动跳过匹配的文件/目录，每行一条，支持 * 通配符。
+                      </div>
+                    </div>
+                  </div>
+                  {excludeRulesText.trim() && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => updateExcludeRulesText("")}
+                    >
+                      清空规则
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  className="filter-textarea"
+                  rows={6}
+                  placeholder={"例如：\nnode_modules\n.git\n*.pdb\n*.log"}
+                  value={excludeRulesText}
+                  onChange={(e) => updateExcludeRulesText(e.target.value)}
+                />
+                <div className="filter-presets">
+                  {COMMON_EXCLUDE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="filter-preset-chip"
+                      onClick={() => addPresetRule(preset)}
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeCategory === "logs" && (
+            <>
+              <h2 className="settings-section-title">日志管理</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <FileText size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">将日志信息保存为文件</div>
+                    <div className="settings-card-desc">
+                      按天记录 SSH 连接、文件传输与云同步日志到本地目录。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <ToggleSwitch
+                    checked={settings.logEnabled}
+                    onChange={(val) => handleSaveSettings({ ...settings, logEnabled: val }, true)}
+                    label="将日志信息保存为文件"
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <CalendarClock size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">日志保留天数</div>
+                    <div className="settings-card-desc">
+                      超出保留天数的历史日志文件将在启动时自动清理（1–365 天）。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <input
+                    type="number"
+                    className="settings-compact-input"
+                    min={1}
+                    max={365}
+                    value={settings.logRetentionDays}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        logRetentionDays: Math.max(1, Number(e.target.value) || 20),
+                      })
+                    }
+                    onBlur={() => handleSaveSettings(settings)}
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <FolderOpen size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">日志文件目录</div>
+                    <div className="settings-card-desc" title={logInfo?.logDir}>
+                      {logInfo?.logDir ?? "加载中..."}
+                      {logInfo ? `（${logInfo.fileCount} 个文件，${formatBytes(logInfo.totalBytes)}）` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <div className="settings-btn-group">
+                    <button className="btn btn-sm" onClick={() => api.openLogDir().catch(() => {})}>
+                      <FolderOpen size={12} />
+                      打开文件夹
+                    </button>
+                    <button className="btn btn-sm" onClick={refreshLogs} disabled={loadingLog}>
+                      <RefreshCw size={12} className={loadingLog ? "spin" : ""} />
+                      刷新
+                    </button>
+                    <button className="btn btn-sm" onClick={handleClearLogs}>
+                      <Trash2 size={12} />
+                      清空日志
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-title">最近日志预览</div>
+                <pre className="log-preview settings-log-preview">
+                  {logInfo?.recentLines || "暂无日志记录"}
+                </pre>
+              </div>
+            </>
+          )}
+
+          {activeCategory === "security" && (
+            <>
+              <h2 className="settings-section-title">主控密码</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <ShieldCheck size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">
+                      {masterEnabled ? "主控密码已启用" : "主控密码未启用"}
+                    </div>
+                    <div className="settings-card-desc">
+                      {masterEnabled
+                        ? "所有会话密码与私钥口令均使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密存储，启动时需输入解锁。"
+                        : "开启后将自动加密本地与云端备份的会话密码，并在应用启动时提供锁定保护。"}
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <span className={`settings-status-pill ${masterEnabled ? "enabled" : ""}`}>
+                    {masterEnabled ? "已保护" : "未开启"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Lock size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">
+                      {masterEnabled ? "修改或取消主控密码" : "设置主控密码"}
+                    </div>
+                    <div className="settings-card-desc">
+                      主控密码不会以明文落盘，请妥善保管；长度至少 6 位字符。
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-pw-grid">
+                  {masterEnabled && (
+                    <div className="form-field">
+                      <label>当前主控密码</label>
+                      <input
+                        type="password"
+                        value={currentPw}
+                        onChange={(e) => setCurrentPw(e.target.value)}
+                        placeholder="修改或取消前请输入"
+                      />
+                    </div>
+                  )}
+                  <div className="form-field">
+                    <label>{masterEnabled ? "新主控密码" : "主控密码"}</label>
+                    <input
+                      type="password"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      placeholder="至少 6 位字符"
+                    />
+                  </div>
+                  <div className="form-field">
+                    <label>确认主控密码</label>
+                    <input
+                      type="password"
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      placeholder="再次输入主控密码"
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-btn-group">
+                  <button className="btn btn-primary" onClick={handleSetMasterPassword}>
+                    {masterEnabled ? "保存修改" : "启用主控密码"}
+                  </button>
+                  {masterEnabled && (
+                    <button className="btn" onClick={handleRemoveMasterPassword}>
+                      取消主控密码
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeCategory === "update" && (
+            <>
+              <h2 className="settings-section-title">更新</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Download size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">
+                      {updateResult?.hasUpdate
+                        ? `发现新版本 v${updateResult.latestVersion}`
+                        : "版本状态"}
+                    </div>
+                    <div className="settings-card-desc">
+                      当前版本 v{updateResult?.currentVersion ?? "0.1.0"} · 上次检查：
+                      {formatDateTime(updateResult?.checkedAt || settings.lastUpdateCheck)}
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <div className="settings-btn-group">
+                    <button
+                      className="btn"
+                      onClick={handleCheckUpdate}
+                      disabled={checkingUpdate}
+                    >
+                      <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
+                      {checkingUpdate ? "检查中..." : "检查更新"}
+                    </button>
+                    {updateResult?.hasUpdate && updateResult.downloadUrl && (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => api.openExternalUrl(updateResult.downloadUrl!).catch(() => {})}
+                      >
+                        <ExternalLink size={13} />
+                        前往下载
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Timer size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">启动时自动检查更新</div>
+                    <div className="settings-card-desc">
+                      按设定间隔在后台检查新版本，发现更新后在顶部工具栏提示。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <ToggleSwitch
+                    checked={settings.autoCheckUpdate}
+                    onChange={(val) =>
+                      handleSaveSettings({ ...settings, autoCheckUpdate: val }, true)
+                    }
+                    label="启动时自动检查更新"
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <CalendarClock size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">检查间隔（天）</div>
+                    <div className="settings-card-desc">
+                      自动检查更新的时间间隔，范围 1–90 天。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <input
+                    type="number"
+                    className="settings-compact-input"
+                    min={1}
+                    max={90}
+                    value={settings.updateCheckIntervalDays}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        updateCheckIntervalDays: Math.max(1, Number(e.target.value) || 7),
+                      })
+                    }
+                    onBlur={() => handleSaveSettings(settings)}
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Globe size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">更新检查地址</div>
+                    <div className="settings-card-desc">
+                      支持 GitHub Releases API 或自定义 JSON 接口地址。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right settings-url-wrap">
+                  <input
+                    className="settings-url-input"
+                    value={settings.updateUrl}
+                    onChange={(e) => setSettings({ ...settings, updateUrl: e.target.value })}
+                    onBlur={() => handleSaveSettings(settings)}
+                    placeholder="https://api.github.com/repos/<owner>/<repo>/releases/latest"
+                  />
+                </div>
+              </div>
+
+              {updateResult?.releaseNotes && (
+                <div className="settings-card settings-card-stack">
+                  <div className="settings-card-title">
+                    版本说明（v{updateResult.latestVersion}）
+                  </div>
+                  <pre className="log-preview settings-log-preview">
+                    {updateResult.releaseNotes}
+                  </pre>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

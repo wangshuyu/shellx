@@ -8,7 +8,9 @@ import {
   Lock,
   Plus,
   RotateCw,
+  Server,
   Settings,
+  SquarePlus,
   Terminal as TerminalIcon,
   X,
 } from "lucide-react";
@@ -16,10 +18,10 @@ import { api } from "./api";
 import { BottomLogPanel } from "./components/BottomLogPanel";
 import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
 import { LayoutControls } from "./components/LayoutControls";
-import { SessionManagerModal } from "./components/SessionManagerModal";
+import { SessionManagerPane } from "./components/SessionManagerPane";
 import { SessionModal } from "./components/SessionModal";
 import { SessionSidebar } from "./components/SessionSidebar";
-import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { SettingsPane, type SettingsTab } from "./components/SettingsPane";
 import { SftpPane } from "./components/SftpPane";
 import { TerminalPane } from "./components/TerminalPane";
 import type { AppSettings, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
@@ -30,6 +32,8 @@ const MAX_SIDEBAR_WIDTH = 520;
 const DEFAULT_SPLIT_RATIO = 50;
 const DEFAULT_BOTTOM_PANEL_HEIGHT = 200;
 const MIN_BOTTOM_PANEL_HEIGHT = 110;
+const SETTINGS_TAB_ID = "__shellx_settings__";
+const MANAGER_TAB_ID = "__shellx_manager__";
 
 const LEGACY_KEYS = [
   "shellx.showManagerOnStartup",
@@ -151,9 +155,9 @@ export default function App() {
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
   const [showOnStartup, setShowOnStartup] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("transfer");
+  const [managerTabOpen, setManagerTabOpen] = useState(false);
+  const [settingsTabOpen, setSettingsTabOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsTab>("general");
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
   const [locked, setLocked] = useState(false);
@@ -164,6 +168,35 @@ export default function App() {
     setShowOnStartup(val);
     api.patchAppSettings({ showManagerOnStartup: val }).catch(console.error);
   };
+
+  const openManagerTab = useCallback(() => {
+    setManagerTabOpen(true);
+    setActiveTabId(MANAGER_TAB_ID);
+  }, []);
+
+  const closeManagerTab = useCallback(() => {
+    setManagerTabOpen(false);
+    setActiveTabId((prev) =>
+      prev === MANAGER_TAB_ID
+        ? (tabs[tabs.length - 1]?.tabId ?? (settingsTabOpen ? SETTINGS_TAB_ID : null))
+        : prev,
+    );
+  }, [tabs, settingsTabOpen]);
+
+  const openSettingsTab = useCallback((category?: SettingsTab) => {
+    if (category) setSettingsCategory(category);
+    setSettingsTabOpen(true);
+    setActiveTabId(SETTINGS_TAB_ID);
+  }, []);
+
+  const closeSettingsTab = useCallback(() => {
+    setSettingsTabOpen(false);
+    setActiveTabId((prev) =>
+      prev === SETTINGS_TAB_ID
+        ? (tabs[tabs.length - 1]?.tabId ?? (managerTabOpen ? MANAGER_TAB_ID : null))
+        : prev,
+    );
+  }, [tabs, managerTabOpen]);
 
   const handleSidebarResizeStart = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
@@ -292,7 +325,10 @@ export default function App() {
         setHasUnsyncedChanges(cfg.backupDirty);
         setSidebarWidth(cfg.sidebarWidth);
         setShowOnStartup(cfg.showManagerOnStartup);
-        if (cfg.showManagerOnStartup) setManagerOpen(true);
+        if (cfg.showManagerOnStartup) {
+          setManagerTabOpen(true);
+          setActiveTabId(MANAGER_TAB_ID);
+        }
         window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: cfg }));
 
         if (!cfg.autoCheckUpdate || !cfg.updateUrl.trim()) return;
@@ -310,8 +346,9 @@ export default function App() {
 
     let unlistenSettings: (() => void) | undefined;
     listen("app:open-settings", () => {
-      setSettingsInitialTab("transfer");
-      setSettingsOpen(true);
+      setSettingsCategory("general");
+      setSettingsTabOpen(true);
+      setActiveTabId(SETTINGS_TAB_ID);
     }).then((fn) => {
       unlistenSettings = fn;
     });
@@ -333,9 +370,13 @@ export default function App() {
     }
   };
 
+  const isSettingsActive = settingsTabOpen && activeTabId === SETTINGS_TAB_ID;
+  const isManagerActive = managerTabOpen && activeTabId === MANAGER_TAB_ID;
+  const isSpecialTabActive = isSettingsActive || isManagerActive;
+
   const activeTab = useMemo(
-    () => tabs.find((t) => t.tabId === activeTabId) ?? null,
-    [tabs, activeTabId],
+    () => (isSpecialTabActive ? null : (tabs.find((t) => t.tabId === activeTabId) ?? null)),
+    [tabs, activeTabId, isSpecialTabActive],
   );
 
   const existingGroups = useMemo(() => {
@@ -457,7 +498,9 @@ export default function App() {
       const idx = prev.findIndex((t) => t.tabId === tabId);
       const next = prev.filter((t) => t.tabId !== tabId);
       if (activeTabId === tabId) {
-        const fallback = next[Math.min(idx, next.length - 1)]?.tabId ?? null;
+        const fallback =
+          next[Math.min(idx, next.length - 1)]?.tabId ??
+          (managerTabOpen ? MANAGER_TAB_ID : settingsTabOpen ? SETTINGS_TAB_ID : null);
         setActiveTabId(fallback);
       }
       return next;
@@ -503,7 +546,7 @@ export default function App() {
       const lowerKey = e.key.toLowerCase();
       if (lowerKey === "o") {
         e.preventDefault();
-        setManagerOpen((v) => !v);
+        openManagerTab();
         return;
       }
       if (lowerKey === "b") {
@@ -530,7 +573,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, activeTabId, locked, switchMode, toggleSplitView, reconnectTab]);
+  }, [activeTab, activeTabId, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab]);
 
   const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
     const updated = await api.upsertSession(session);
@@ -592,45 +635,13 @@ export default function App() {
   return (
     <div className="app-frame">
       <header className="top-toolbar">
-        <div className="toolbar-group">
-          <button
-            className="toolbar-btn"
-            onClick={() => setManagerOpen(true)}
-            title="会话管理窗口 (Alt+O)"
-          >
-            <LayoutList size={15} />
-            <span>会话管理</span>
-          </button>
-          <button
-            className="toolbar-btn"
-            onClick={() => openNewSessionModal()}
-            title="新建连接"
-          >
-            <Plus size={15} />
-            <span>新建</span>
-          </button>
-
-          <span className="toolbar-sep" />
-
-          <button
-            className="toolbar-btn"
-            onClick={() => {
-              setSettingsInitialTab("transfer");
-              setSettingsOpen(true);
-            }}
-            title="传输并发、过滤规则、日志、主控密码与自动更新设置"
-          >
-            <Settings size={15} />
-            <span>设置</span>
-          </button>
-
+        <div className="toolbar-group toolbar-brand">
+          <TerminalIcon size={14} className="toolbar-brand-icon" />
+          <span className="toolbar-brand-name">ShellX</span>
           {availableUpdate && (
             <button
               className="update-badge-btn"
-              onClick={() => {
-                setSettingsInitialTab("update");
-                setSettingsOpen(true);
-              }}
+              onClick={() => openSettingsTab("update")}
               title="点击查看新版本详情"
             >
               发现新版本 v{availableUpdate.latestVersion}
@@ -658,6 +669,59 @@ export default function App() {
       </header>
 
       <div className="app-shell">
+        <nav className="activity-bar" aria-label="主活动栏">
+          <div className="activity-bar-top">
+            <button
+              type="button"
+              className={`activity-btn ${sidebarOpen ? "active" : ""}`}
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={sidebarOpen ? "隐藏会话列表 (Alt+B)" : "显示会话列表 (Alt+B)"}
+              aria-pressed={sidebarOpen}
+            >
+              <Server size={20} strokeWidth={1.7} absoluteStrokeWidth />
+            </button>
+            <button
+              type="button"
+              className={`activity-btn ${isManagerActive ? "active" : ""}`}
+              onClick={openManagerTab}
+              title="会话管理 (Alt+O)"
+              aria-pressed={isManagerActive}
+            >
+              <LayoutList size={22} strokeWidth={1.7} absoluteStrokeWidth />
+            </button>
+            <button
+              type="button"
+              className="activity-btn"
+              onClick={() => openNewSessionModal()}
+              title="新建连接"
+              aria-label="新建连接"
+            >
+              <SquarePlus size={22} strokeWidth={1.7} absoluteStrokeWidth />
+            </button>
+          </div>
+
+          <div className="activity-bar-bottom">
+            {!locked && (
+              <GitHubAccountWidget
+                customGroups={customGroups}
+                hasUnsyncedChanges={hasUnsyncedChanges}
+                onBackedUp={clearBackupDirty}
+                onRestored={handleGitHubRestored}
+              />
+            )}
+            <button
+              type="button"
+              className={`activity-btn ${isSettingsActive ? "active" : ""}`}
+              onClick={() => openSettingsTab()}
+              title="系统设置"
+              aria-pressed={isSettingsActive}
+            >
+              <Settings size={20} strokeWidth={1.7} absoluteStrokeWidth />
+              {availableUpdate && <span className="activity-badge-dot" />}
+            </button>
+          </div>
+        </nav>
+
         {sidebarOpen && (
           <>
             <SessionSidebar
@@ -721,132 +785,226 @@ export default function App() {
               </div>
             ))}
 
+            {managerTabOpen && (
+              <div
+                key={MANAGER_TAB_ID}
+                className={`host-tab ${isManagerActive ? "active" : ""}`}
+                onClick={() => setActiveTabId(MANAGER_TAB_ID)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeManagerTab();
+                  }
+                }}
+              >
+                <LayoutList size={13} className="host-tab-icon" />
+                <span className="host-tab-title">会话管理</span>
+                <button
+                  className="icon-btn"
+                  style={{ width: 18, height: 18 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeManagerTab();
+                  }}
+                  title="关闭会话管理标签"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
+            {settingsTabOpen && (
+              <div
+                key={SETTINGS_TAB_ID}
+                className={`host-tab ${isSettingsActive ? "active" : ""}`}
+                onClick={() => setActiveTabId(SETTINGS_TAB_ID)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeSettingsTab();
+                  }
+                }}
+              >
+                <Settings size={13} className="host-tab-icon" />
+                <span className="host-tab-title">系统设置</span>
+                <button
+                  className="icon-btn"
+                  style={{ width: 18, height: 18 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeSettingsTab();
+                  }}
+                  title="关闭设置标签"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
             <button
               className="icon-btn"
-              onClick={() => setManagerOpen(true)}
-              title="打开会话 (Alt+O)"
+              onClick={openManagerTab}
+              title="打开会话管理 (Alt+O)"
             >
               <Plus size={15} />
             </button>
           </div>
 
-        {activeTab ? (
-          <>
-            <div className="mode-bar">
-              <div className="mode-switch">
-                {activeTab.session.protocol !== "ftp" && (
-                  <button
-                    className={`mode-btn ${!splitView && activeTab.mode === "shell" ? "active" : ""}`}
-                    onClick={() => switchMode(activeTab.tabId, "shell")}
-                    title="切换到 SSH 终端 (Alt+1)"
-                  >
-                    <TerminalIcon size={14} />
-                    Shell 终端
-                  </button>
-                )}
+        {activeTab && (
+          <div className="mode-bar">
+            <div className="mode-switch">
+              {activeTab.session.protocol !== "ftp" && (
                 <button
-                  className={`mode-btn ${!splitView && activeTab.mode === "sftp" ? "active" : ""}`}
-                  onClick={() => switchMode(activeTab.tabId, "sftp")}
-                  title="切换到文件管理 (Alt+2)"
+                  className={`mode-btn ${!splitView && activeTab.mode === "shell" ? "active" : ""}`}
+                  onClick={() => switchMode(activeTab.tabId, "shell")}
+                  title="切换到 SSH 终端 (Alt+1)"
                 >
-                  <FolderOpen size={14} />
-                  {activeTab.session.protocol === "ftp" ? "FTP 文件" : "SFTP 文件"}
+                  <TerminalIcon size={14} />
+                  Shell 终端
                 </button>
-                {activeTab.session.protocol !== "ftp" && (
-                  <button
-                    className={`mode-btn ${splitView ? "active" : ""}`}
-                    onClick={toggleSplitView}
-                    title="同时显示 Shell 与 SFTP (Alt+3)"
-                  >
-                    <Columns2 size={14} />
-                    分屏
-                  </button>
-                )}
-              </div>
-
-              <div className="mode-info">
-                <span className="mode-host">
-                  {activeTab.session.username}@{activeTab.session.host}:{activeTab.session.port}
-                </span>
+              )}
+              <button
+                className={`mode-btn ${!splitView && activeTab.mode === "sftp" ? "active" : ""}`}
+                onClick={() => switchMode(activeTab.tabId, "sftp")}
+                title="切换到文件管理 (Alt+2)"
+              >
+                <FolderOpen size={14} />
+                {activeTab.session.protocol === "ftp" ? "FTP 文件" : "SFTP 文件"}
+              </button>
+              {activeTab.session.protocol !== "ftp" && (
                 <button
-                  className="btn btn-sm"
-                  onClick={() => reconnectTab(activeTab.tabId)}
-                  title="重新连接当前会话"
+                  className={`mode-btn ${splitView ? "active" : ""}`}
+                  onClick={toggleSplitView}
+                  title="同时显示 Shell 与 SFTP (Alt+3)"
                 >
-                  <RotateCw size={12} />
-                  重连
+                  <Columns2 size={14} />
+                  分屏
                 </button>
-              </div>
+              )}
             </div>
 
-            <div className="tab-body" ref={tabBodyRef}>
-              {tabs.map((tab) => {
-                const isActive = tab.tabId === activeTabId;
-                const isSplit = splitView && tab.session.protocol !== "ftp";
-                const showTerminal = isActive && (isSplit || tab.mode === "shell");
-                const showSftp = isActive && (isSplit || tab.mode === "sftp");
-                return (
-                  <div
-                    key={tab.tabId}
-                    className={`pane-slot ${isActive ? "" : "hidden"} ${isSplit ? "split-mode" : ""}`}
-                  >
-                    {tab.session.protocol !== "ftp" && (
-                      <div
-                        key="terminal"
-                        className="pane-host"
-                        style={
-                          isSplit
-                            ? { flex: `0 0 ${splitRatio}%` }
-                            : { display: showTerminal ? "flex" : "none" }
-                        }
-                      >
-                        <TerminalPane
-                          tabId={tab.tabId}
-                          session={tab.session}
-                          visible={showTerminal}
-                          status={tab.status}
-                          error={tab.error}
-                          connectSeq={tab.connectSeq}
-                          onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                          onReconnect={() => reconnectTab(tab.tabId)}
-                        />
-                      </div>
-                    )}
-                    {isSplit && (
-                      <div
-                        key="divider"
-                        className={`pane-split-divider ${resizingSplit ? "active" : ""}`}
-                        onMouseDown={handleSplitResizeStart}
-                        onDoubleClick={resetSplitRatio}
-                        title="拖动调整 Shell 与 SFTP 比例，双击恢复 50/50"
-                      />
-                    )}
+            <div className="mode-info">
+              <span className="mode-host">
+                {activeTab.session.username}@{activeTab.session.host}:{activeTab.session.port}
+              </span>
+              <button
+                className="btn btn-sm"
+                onClick={() => reconnectTab(activeTab.tabId)}
+                title="重新连接当前会话"
+              >
+                <RotateCw size={12} />
+                重连
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tabs.length > 0 && (
+          <div
+            className="tab-body"
+            ref={tabBodyRef}
+            style={{ display: isSpecialTabActive ? "none" : undefined }}
+          >
+            {tabs.map((tab) => {
+              const isActive = !isSpecialTabActive && tab.tabId === activeTabId;
+              const isSplit = splitView && tab.session.protocol !== "ftp";
+              const showTerminal = isActive && (isSplit || tab.mode === "shell");
+              const showSftp = isActive && (isSplit || tab.mode === "sftp");
+              return (
+                <div
+                  key={tab.tabId}
+                  className={`pane-slot ${isActive ? "" : "hidden"} ${isSplit ? "split-mode" : ""}`}
+                >
+                  {tab.session.protocol !== "ftp" && (
                     <div
-                      key="sftp"
+                      key="terminal"
                       className="pane-host"
                       style={
                         isSplit
-                          ? { flex: "1 1 0%" }
-                          : { display: showSftp ? "flex" : "none" }
+                          ? { flex: `0 0 ${splitRatio}%` }
+                          : { display: showTerminal ? "flex" : "none" }
                       }
                     >
-                      <SftpPane
+                      <TerminalPane
                         tabId={tab.tabId}
                         session={tab.session}
-                        visible={showSftp}
-                        activated={tab.sftpActivated}
+                        visible={showTerminal}
                         status={tab.status}
                         error={tab.error}
                         connectSeq={tab.connectSeq}
                         onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                        onReconnect={() => reconnectTab(tab.tabId)}
                       />
                     </div>
+                  )}
+                  {isSplit && (
+                    <div
+                      key="divider"
+                      className={`pane-split-divider ${resizingSplit ? "active" : ""}`}
+                      onMouseDown={handleSplitResizeStart}
+                      onDoubleClick={resetSplitRatio}
+                      title="拖动调整 Shell 与 SFTP 比例，双击恢复 50/50"
+                    />
+                  )}
+                  <div
+                    key="sftp"
+                    className="pane-host"
+                    style={
+                      isSplit
+                        ? { flex: "1 1 0%" }
+                        : { display: showSftp ? "flex" : "none" }
+                    }
+                  >
+                    <SftpPane
+                      tabId={tab.tabId}
+                      session={tab.session}
+                      visible={showSftp}
+                      activated={tab.sftpActivated}
+                      status={tab.status}
+                      error={tab.error}
+                      connectSeq={tab.connectSeq}
+                      onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                    />
                   </div>
-                );
-              })}
-            </div>
-          </>
-        ) : (
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <SessionManagerPane
+          visible={isManagerActive}
+          sessions={sessions}
+          showOnStartup={showOnStartup}
+          onToggleShowOnStartup={handleToggleShowOnStartup}
+          onConnect={(s) => openSessionTab(s, false)}
+          onAdd={() => openNewSessionModal()}
+          onEdit={(s) => {
+            setEditingSession(s);
+            setNewSessionGroup(undefined);
+            setModalOpen(true);
+          }}
+          onDuplicate={handleDuplicate}
+          onDelete={handleDelete}
+        />
+
+        <SettingsPane
+          visible={isSettingsActive}
+          activeCategory={settingsCategory}
+          onCategoryChange={setSettingsCategory}
+          initialUpdateResult={availableUpdate}
+          onUpdateFound={(res) => setAvailableUpdate(res)}
+          showOnStartup={showOnStartup}
+          onToggleShowOnStartup={handleToggleShowOnStartup}
+        />
+
+        {!activeTab && !isSpecialTabActive && (
           <div className="empty-state">
             <h2>ShellX · SSH &amp; SFTP 工作台</h2>
             <p>
@@ -854,7 +1012,7 @@ export default function App() {
               <strong>SFTP 双栏文件传输</strong>（快捷键 <code>Alt+1</code> / <code>Alt+2</code>）。
             </p>
             <div style={{ display: "flex", gap: 10 }}>
-              <button className="btn" onClick={() => setManagerOpen(true)}>
+              <button className="btn" onClick={openManagerTab}>
                 <LayoutList size={14} />
                 会话管理 (Alt+O)
               </button>
@@ -887,24 +1045,6 @@ export default function App() {
         </main>
       </div>
 
-      {managerOpen && (
-        <SessionManagerModal
-          sessions={sessions}
-          showOnStartup={showOnStartup}
-          onToggleShowOnStartup={handleToggleShowOnStartup}
-          onClose={() => setManagerOpen(false)}
-          onConnect={(s) => openSessionTab(s, false)}
-          onAdd={() => openNewSessionModal()}
-          onEdit={(s) => {
-            setEditingSession(s);
-            setNewSessionGroup(undefined);
-            setModalOpen(true);
-          }}
-          onDuplicate={handleDuplicate}
-          onDelete={handleDelete}
-        />
-      )}
-
       {modalOpen && (
         <SessionModal
           initial={editingSession}
@@ -916,23 +1056,6 @@ export default function App() {
             setNewSessionGroup(undefined);
           }}
           onSave={handleSaveSession}
-        />
-      )}
-
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsInitialTab}
-        initialUpdateResult={availableUpdate}
-        onClose={() => setSettingsOpen(false)}
-        onUpdateFound={(res) => setAvailableUpdate(res)}
-      />
-
-      {!locked && (
-        <GitHubAccountWidget
-          customGroups={customGroups}
-          hasUnsyncedChanges={hasUnsyncedChanges}
-          onBackedUp={clearBackupDirty}
-          onRestored={handleGitHubRestored}
         />
       )}
 
