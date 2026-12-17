@@ -143,13 +143,39 @@ select:focus {
 
 /* Sidebar */
 .sidebar {
-  width: 256px;
-  min-width: 220px;
-  max-width: 320px;
+  flex-shrink: 0;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+}
+
+.sidebar-splitter {
+  position: relative;
+  width: 5px;
+  margin-left: -2px;
+  margin-right: -2px;
+  flex-shrink: 0;
+  z-index: 5;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.sidebar-splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+  transition: background 0.12s, width 0.12s, left 0.12s;
+}
+
+.sidebar-splitter:hover::after,
+.sidebar-splitter.active::after {
+  left: 1px;
+  width: 3px;
+  background: var(--accent);
 }
 
 .sidebar-search {

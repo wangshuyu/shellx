@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
@@ -25,6 +25,10 @@ import type { ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } f
 const STARTUP_MANAGER_KEY = "shellx.showManagerOnStartup";
 const CUSTOM_GROUPS_KEY = "shellx.customGroups";
 const BACKUP_DIRTY_KEY = "shellx.backupDirty";
+const SIDEBAR_WIDTH_KEY = "shellx.sidebarWidth";
+const DEFAULT_SIDEBAR_WIDTH = 256;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 520;
 
 function loadCustomGroups(): string[] {
   try {
@@ -47,6 +51,18 @@ export default function App() {
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+      if (Number.isFinite(saved) && saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_SIDEBAR_WIDTH;
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
@@ -67,6 +83,49 @@ export default function App() {
   const handleToggleShowOnStartup = (val: boolean) => {
     setShowOnStartup(val);
     localStorage.setItem(STARTUP_MANAGER_KEY, String(val));
+  };
+
+  const handleSidebarResizeStart = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    let latestWidth = startWidth;
+
+    setResizingSidebar(true);
+    document.body.style.cursor = "col-resize";
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const maxWidth = Math.min(MAX_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.5));
+      const upper = Math.max(MIN_SIDEBAR_WIDTH, maxWidth);
+      latestWidth = Math.min(upper, Math.max(MIN_SIDEBAR_WIDTH, startWidth + (ev.clientX - startX)));
+      setSidebarWidth(latestWidth);
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      document.body.style.cursor = "";
+      setResizingSidebar(false);
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(latestWidth)));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const resetSidebarWidth = () => {
+    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
+    } catch {
+      // ignore
+    }
   };
 
   useEffect(() => {
@@ -409,23 +468,32 @@ export default function App() {
 
       <div className="app-shell">
         {sidebarOpen && (
-          <SessionSidebar
-            sessions={sessions}
-            customGroups={customGroups}
-            onConnect={(s) => openSessionTab(s, false)}
-            onConnectNewTab={(s) => openSessionTab(s, true)}
-            onEdit={(s) => {
-              setEditingSession(s);
-              setNewSessionGroup(undefined);
-              setModalOpen(true);
-            }}
-            onRename={handleRenameSession}
-            onDuplicate={handleDuplicate}
-            onDelete={handleDelete}
-            onAddGroup={handleAddGroup}
-            onDeleteGroup={handleDeleteGroup}
-            onAddSession={openNewSessionModal}
-          />
+          <>
+            <SessionSidebar
+              width={sidebarWidth}
+              sessions={sessions}
+              customGroups={customGroups}
+              onConnect={(s) => openSessionTab(s, false)}
+              onConnectNewTab={(s) => openSessionTab(s, true)}
+              onEdit={(s) => {
+                setEditingSession(s);
+                setNewSessionGroup(undefined);
+                setModalOpen(true);
+              }}
+              onRename={handleRenameSession}
+              onDuplicate={handleDuplicate}
+              onDelete={handleDelete}
+              onAddGroup={handleAddGroup}
+              onDeleteGroup={handleDeleteGroup}
+              onAddSession={openNewSessionModal}
+            />
+            <div
+              className={`sidebar-splitter ${resizingSidebar ? "active" : ""}`}
+              onMouseDown={handleSidebarResizeStart}
+              onDoubleClick={resetSidebarWidth}
+              title="拖动调整左侧目录宽度，双击恢复默认宽度"
+            />
+          </>
         )}
 
         <main className="workspace">

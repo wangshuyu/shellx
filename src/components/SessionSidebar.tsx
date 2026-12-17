@@ -17,6 +17,7 @@ import { api } from "../api";
 import type { SessionConfig } from "../types";
 
 interface Props {
+  width: number;
   sessions: SessionConfig[];
   customGroups: string[];
   onConnect: (session: SessionConfig) => void;
@@ -36,6 +37,7 @@ type SidebarMenu =
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
+  width,
   sessions,
   customGroups,
   onConnect,
@@ -142,7 +144,7 @@ export function SessionSidebar({
   };
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" style={{ width }}>
       <div className="sidebar-search">
         <input
           value={keyword}
