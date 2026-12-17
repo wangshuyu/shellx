@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
+  Columns2,
   FolderOpen,
   LayoutList,
   Lock,
-  PanelLeft,
   Plus,
   RotateCw,
   Settings,
@@ -13,7 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { BottomLogPanel } from "./components/BottomLogPanel";
 import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
+import { LayoutControls } from "./components/LayoutControls";
 import { SessionManagerModal } from "./components/SessionManagerModal";
 import { SessionModal } from "./components/SessionModal";
 import { SessionSidebar } from "./components/SessionSidebar";
@@ -25,6 +27,9 @@ import type { AppSettings, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCh
 const DEFAULT_SIDEBAR_WIDTH = 256;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 520;
+const DEFAULT_SPLIT_RATIO = 50;
+const DEFAULT_BOTTOM_PANEL_HEIGHT = 200;
+const MIN_BOTTOM_PANEL_HEIGHT = 110;
 
 const LEGACY_KEYS = [
   "shellx.showManagerOnStartup",
@@ -135,6 +140,13 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [splitView, setSplitView] = useState(false);
+  const [splitRatio, setSplitRatio] = useState<number>(DEFAULT_SPLIT_RATIO);
+  const [resizingSplit, setResizingSplit] = useState(false);
+  const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(DEFAULT_BOTTOM_PANEL_HEIGHT);
+  const [resizingBottomPanel, setResizingBottomPanel] = useState(false);
+  const tabBodyRef = useRef<HTMLDivElement | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
@@ -186,6 +198,67 @@ export default function App() {
   const resetSidebarWidth = () => {
     setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
     api.patchAppSettings({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH }).catch(console.error);
+  };
+
+  const handleSplitResizeStart = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const container = tabBodyRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.height <= 0) return;
+
+    setResizingSplit(true);
+    document.body.style.cursor = "row-resize";
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      setSplitRatio(Math.min(80, Math.max(20, pct)));
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      document.body.style.cursor = "";
+      setResizingSplit(false);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const resetSplitRatio = () => {
+    setSplitRatio(DEFAULT_SPLIT_RATIO);
+  };
+
+  const handleBottomPanelResizeStart = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = bottomPanelHeight;
+
+    setResizingBottomPanel(true);
+    document.body.style.cursor = "row-resize";
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const maxHeight = Math.max(MIN_BOTTOM_PANEL_HEIGHT, Math.floor(window.innerHeight * 0.55));
+      const next = startHeight + (startY - ev.clientY);
+      setBottomPanelHeight(Math.min(maxHeight, Math.max(MIN_BOTTOM_PANEL_HEIGHT, next)));
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      document.body.style.cursor = "";
+      setResizingBottomPanel(false);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const resetBottomPanelHeight = () => {
+    setBottomPanelHeight(DEFAULT_BOTTOM_PANEL_HEIGHT);
   };
 
   useEffect(() => {
@@ -338,6 +411,7 @@ export default function App() {
   }, [tabs]);
 
   const switchMode = useCallback((tabId: string, mode: TabMode) => {
+    setSplitView(false);
     setTabs((prev) =>
       prev.map((t) =>
         t.tabId === tabId
@@ -346,6 +420,31 @@ export default function App() {
       ),
     );
   }, []);
+
+  const toggleSplitView = useCallback(() => {
+    setSplitView((prev) => {
+      const next = !prev;
+      if (next && activeTabId) {
+        setTabs((tabsPrev) =>
+          tabsPrev.map((t) =>
+            t.tabId === activeTabId && !t.sftpActivated
+              ? { ...t, sftpActivated: true }
+              : t,
+          ),
+        );
+      }
+      return next;
+    });
+  }, [activeTabId]);
+
+  useEffect(() => {
+    if (!splitView || !activeTab || activeTab.sftpActivated) return;
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === activeTab.tabId ? { ...t, sftpActivated: true } : t,
+      ),
+    );
+  }, [splitView, activeTab]);
 
   const closeTab = async (tabId: string) => {
     const target = tabs.find((t) => t.tabId === tabId);
@@ -401,9 +500,20 @@ export default function App() {
         return;
       }
       if (!e.altKey) return;
-      if (e.key.toLowerCase() === "o") {
+      const lowerKey = e.key.toLowerCase();
+      if (lowerKey === "o") {
         e.preventDefault();
         setManagerOpen((v) => !v);
+        return;
+      }
+      if (lowerKey === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+        return;
+      }
+      if (lowerKey === "l") {
+        e.preventDefault();
+        setBottomPanelOpen((v) => !v);
         return;
       }
       if (!activeTabId) return;
@@ -413,11 +523,14 @@ export default function App() {
       } else if (e.key === "2") {
         e.preventDefault();
         switchMode(activeTabId, "sftp");
+      } else if (e.key === "3" && activeTab?.session.protocol !== "ftp") {
+        e.preventDefault();
+        toggleSplitView();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, activeTabId, locked, switchMode, reconnectTab]);
+  }, [activeTab, activeTabId, locked, switchMode, toggleSplitView, reconnectTab]);
 
   const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
     const updated = await api.upsertSession(session);
@@ -500,17 +613,6 @@ export default function App() {
           <span className="toolbar-sep" />
 
           <button
-            className={`toolbar-btn ${sidebarOpen ? "active" : ""}`}
-            onClick={() => setSidebarOpen((v) => !v)}
-            title={sidebarOpen ? "隐藏左侧会话栏" : "显示左侧会话栏"}
-          >
-            <PanelLeft size={15} />
-            <span>会话栏</span>
-          </button>
-
-          <span className="toolbar-sep" />
-
-          <button
             className="toolbar-btn"
             onClick={() => {
               setSettingsInitialTab("transfer");
@@ -536,10 +638,22 @@ export default function App() {
           )}
         </div>
 
-        <div className="toolbar-hint">
-          <span>Alt+O 会话管理</span>
-          <span>·</span>
-          <span>Alt+1/2 切换 Shell / SFTP</span>
+        <div className="toolbar-right">
+          <div className="toolbar-hint">
+            <span>Alt+O 会话管理</span>
+            <span>·</span>
+            <span>Alt+1/2/3 切换视图</span>
+          </div>
+          <span className="toolbar-sep" />
+          <LayoutControls
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            splitView={splitView && activeTab?.session.protocol !== "ftp"}
+            splitDisabled={!activeTab || activeTab.session.protocol === "ftp"}
+            onToggleSplitView={toggleSplitView}
+            bottomPanelOpen={bottomPanelOpen}
+            onToggleBottomPanel={() => setBottomPanelOpen((v) => !v)}
+          />
         </div>
       </header>
 
@@ -574,6 +688,7 @@ export default function App() {
         )}
 
         <main className="workspace">
+          <div className="workspace-main">
           <div className="tab-bar">
             {tabs.map((tab) => (
               <div
@@ -621,7 +736,7 @@ export default function App() {
               <div className="mode-switch">
                 {activeTab.session.protocol !== "ftp" && (
                   <button
-                    className={`mode-btn ${activeTab.mode === "shell" ? "active" : ""}`}
+                    className={`mode-btn ${!splitView && activeTab.mode === "shell" ? "active" : ""}`}
                     onClick={() => switchMode(activeTab.tabId, "shell")}
                     title="切换到 SSH 终端 (Alt+1)"
                   >
@@ -630,13 +745,23 @@ export default function App() {
                   </button>
                 )}
                 <button
-                  className={`mode-btn ${activeTab.mode === "sftp" ? "active" : ""}`}
+                  className={`mode-btn ${!splitView && activeTab.mode === "sftp" ? "active" : ""}`}
                   onClick={() => switchMode(activeTab.tabId, "sftp")}
                   title="切换到文件管理 (Alt+2)"
                 >
                   <FolderOpen size={14} />
                   {activeTab.session.protocol === "ftp" ? "FTP 文件" : "SFTP 文件"}
                 </button>
+                {activeTab.session.protocol !== "ftp" && (
+                  <button
+                    className={`mode-btn ${splitView ? "active" : ""}`}
+                    onClick={toggleSplitView}
+                    title="同时显示 Shell 与 SFTP (Alt+3)"
+                  >
+                    <Columns2 size={14} />
+                    分屏
+                  </button>
+                )}
               </div>
 
               <div className="mode-info">
@@ -654,36 +779,68 @@ export default function App() {
               </div>
             </div>
 
-            <div className="tab-body">
+            <div className="tab-body" ref={tabBodyRef}>
               {tabs.map((tab) => {
                 const isActive = tab.tabId === activeTabId;
+                const isSplit = splitView && tab.session.protocol !== "ftp";
+                const showTerminal = isActive && (isSplit || tab.mode === "shell");
+                const showSftp = isActive && (isSplit || tab.mode === "sftp");
                 return (
                   <div
                     key={tab.tabId}
-                    className={`pane-slot ${isActive ? "" : "hidden"}`}
+                    className={`pane-slot ${isActive ? "" : "hidden"} ${isSplit ? "split-mode" : ""}`}
                   >
                     {tab.session.protocol !== "ftp" && (
-                      <TerminalPane
+                      <div
+                        key="terminal"
+                        className="pane-host"
+                        style={
+                          isSplit
+                            ? { flex: `0 0 ${splitRatio}%` }
+                            : { display: showTerminal ? "flex" : "none" }
+                        }
+                      >
+                        <TerminalPane
+                          tabId={tab.tabId}
+                          session={tab.session}
+                          visible={showTerminal}
+                          status={tab.status}
+                          error={tab.error}
+                          connectSeq={tab.connectSeq}
+                          onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                          onReconnect={() => reconnectTab(tab.tabId)}
+                        />
+                      </div>
+                    )}
+                    {isSplit && (
+                      <div
+                        key="divider"
+                        className={`pane-split-divider ${resizingSplit ? "active" : ""}`}
+                        onMouseDown={handleSplitResizeStart}
+                        onDoubleClick={resetSplitRatio}
+                        title="拖动调整 Shell 与 SFTP 比例，双击恢复 50/50"
+                      />
+                    )}
+                    <div
+                      key="sftp"
+                      className="pane-host"
+                      style={
+                        isSplit
+                          ? { flex: "1 1 0%" }
+                          : { display: showSftp ? "flex" : "none" }
+                      }
+                    >
+                      <SftpPane
                         tabId={tab.tabId}
                         session={tab.session}
-                        visible={isActive && tab.mode === "shell"}
+                        visible={showSftp}
+                        activated={tab.sftpActivated}
                         status={tab.status}
                         error={tab.error}
                         connectSeq={tab.connectSeq}
                         onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                        onReconnect={() => reconnectTab(tab.tabId)}
                       />
-                    )}
-                    <SftpPane
-                      tabId={tab.tabId}
-                      session={tab.session}
-                      visible={isActive && tab.mode === "sftp"}
-                      activated={tab.sftpActivated}
-                      status={tab.status}
-                      error={tab.error}
-                      connectSeq={tab.connectSeq}
-                      onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                    />
+                    </div>
                   </div>
                 );
               })}
@@ -711,6 +868,22 @@ export default function App() {
             </div>
           </div>
         )}
+          </div>
+
+          {bottomPanelOpen && (
+            <>
+              <div
+                className={`bottom-panel-splitter ${resizingBottomPanel ? "active" : ""}`}
+                onMouseDown={handleBottomPanelResizeStart}
+                onDoubleClick={resetBottomPanelHeight}
+                title="拖动调整日志面板高度，双击恢复默认高度"
+              />
+              <BottomLogPanel
+                height={bottomPanelHeight}
+                onClose={() => setBottomPanelOpen(false)}
+              />
+            </>
+          )}
         </main>
       </div>
 
