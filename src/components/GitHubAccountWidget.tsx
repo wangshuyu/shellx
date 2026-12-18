@@ -38,8 +38,10 @@ export function GitHubAccountWidget({
   const [status, setStatus] = useState<GitHubStatus>({ loggedIn: false });
   const [showDetails, setShowDetails] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState<DeviceCodeInfo | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [codeState, setCodeState] = useState<"ready" | "copied" | "manual">("ready");
+  const [pageOpened, setPageOpened] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -81,14 +83,15 @@ export function GitHubAccountWidget({
     setBusy(true);
     try {
       const info = await api.githubStartDeviceFlow(GITHUB_OAUTH_CLIENT_ID);
+      setCodeState("ready");
+      setPageOpened(false);
       setDeviceInfo(info);
-      navigator.clipboard?.writeText(info.userCode).catch(() => {});
-      api.openExternalUrl(info.verificationUri).catch(() => {});
 
       const schedulePoll = (delaySec: number) => {
-        pollTimerRef.current = window.setTimeout(async () => {
+        const timer = window.setTimeout(async () => {
           try {
             const res = await api.githubPollDeviceFlow(GITHUB_OAUTH_CLIENT_ID, info.deviceCode);
+            if (pollTimerRef.current !== timer) return;
             if (res.status === "authorized" && res.account) {
               stopPolling();
               setStatus(res.account);
@@ -98,15 +101,42 @@ export function GitHubAccountWidget({
             }
             schedulePoll(res.slowDown ? delaySec + 5 : delaySec);
           } catch (err) {
+            if (pollTimerRef.current !== timer) return;
             stopPolling();
             setDeviceInfo(null);
             setNotice({ kind: "err", text: String(err) });
           }
         }, Math.max(5, delaySec) * 1000);
+        pollTimerRef.current = timer;
       };
       schedulePoll(info.interval || 5);
     } catch (err) {
       setNotice({ kind: "err", text: String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeviceCode = async (openPage: boolean) => {
+    if (!deviceInfo) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (!openPage || codeState !== "manual") {
+        try {
+          await navigator.clipboard.writeText(deviceInfo.userCode);
+          setCodeState("copied");
+        } catch {
+          setCodeState("manual");
+          return;
+        }
+      }
+      if (openPage) {
+        await api.openExternalUrl(deviceInfo.verificationUri);
+        setPageOpened(true);
+      }
+    } catch {
+      setNotice({ kind: "err", text: `无法打开浏览器，请手动访问 ${deviceInfo.verificationUri}` });
     } finally {
       setBusy(false);
     }
@@ -162,11 +192,25 @@ export function GitHubAccountWidget({
   };
 
   const handleLogout = async () => {
-    stopPolling();
-    setNotice(null);
-    await api.githubLogout().catch(console.error);
-    setStatus({ loggedIn: false });
-    setDeviceInfo(null);
+    setLoggingOut(true);
+    try {
+      const confirmed = await ask("确定退出 GitHub 登录吗？本地会话和已有云备份会保留。", {
+        title: "退出 GitHub 登录",
+        kind: "warning",
+        okLabel: "退出登录",
+        cancelLabel: "取消",
+      });
+      if (!confirmed) return;
+      await api.githubLogout();
+      stopPolling();
+      setStatus({ loggedIn: false });
+      setDeviceInfo(null);
+      setNotice(null);
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   let backupGistUrl: string | null = null;
@@ -225,11 +269,11 @@ export function GitHubAccountWidget({
               </div>
 
               <div className="gh-actions">
-                <button className="btn btn-primary gh-full-btn" disabled={busy} onClick={handleBackup}>
+                <button className="btn btn-primary gh-full-btn" disabled={busy || loggingOut} onClick={handleBackup}>
                   <CloudUpload size={14} />
                   {busy ? "同步中..." : "立即备份到云端"}
                 </button>
-                <button className="btn gh-full-btn" disabled={busy} onClick={handleRestore}>
+                <button className="btn gh-full-btn" disabled={busy || loggingOut} onClick={handleRestore}>
                   <CloudDownload size={14} />
                   从云端恢复
                 </button>
@@ -238,7 +282,7 @@ export function GitHubAccountWidget({
               {notice && <div className={`gh-notice ${notice.kind}`}>{notice.text}</div>}
 
               <div className="gh-card-footer">
-                <button className="gh-link-btn danger" disabled={busy} onClick={handleLogout}>
+                <button className="gh-link-btn danger" disabled={busy || loggingOut} onClick={handleLogout}>
                   <LogOut size={13} />
                   退出登录
                 </button>
@@ -248,33 +292,37 @@ export function GitHubAccountWidget({
             <div className="gh-card-body">
               {deviceInfo ? (
                 <div className="gh-form">
-                  <div className="gh-lead" style={{ fontSize: 12 }}>
-                    授权码已自动复制，在浏览器按 Ctrl+V 粘贴后点 Continue：
-                  </div>
+                  <strong className="gh-lead">GitHub 登录授权码</strong>
                   <div className="gh-device-code-row">
                     <span className="gh-device-code">{deviceInfo.userCode}</span>
                     <button
                       className="icon-btn"
                       title="复制授权码"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(deviceInfo.userCode).catch(() => {});
-                        setCopiedCode(true);
-                        window.setTimeout(() => setCopiedCode(false), 1500);
-                      }}
+                      disabled={busy}
+                      onClick={() => handleDeviceCode(false)}
                     >
-                      {copiedCode ? <Check size={14} /> : <Copy size={14} />}
+                      {codeState === "copied" ? <Check size={18} /> : <Copy size={18} />}
                     </button>
                   </div>
+                  <div className="gh-lead">
+                    在 GitHub 页面粘贴授权码，点击 Continue。<br />
+                    确认授权后，ShellX 会自动完成登录。
+                  </div>
+                  {codeState === "manual" && (
+                    <div className="gh-notice err" role="alert">自动复制失败，请选中上方授权码手动复制，再前往 GitHub。</div>
+                  )}
                   <button
-                    className="btn gh-full-btn"
-                    onClick={() => api.openExternalUrl(deviceInfo.verificationUri).catch(console.error)}
+                    className="btn btn-primary gh-full-btn"
+                    disabled={busy}
+                    onClick={() => handleDeviceCode(true)}
                   >
-                    <ExternalLink size={13} />
-                    重新打开授权页面
+                    <ExternalLink size={16} />
+                    {codeState === "manual" ? "前往 GitHub" : "复制授权码并前往 GitHub"}
                   </button>
-                  <div className="gh-details">等待 GitHub 授权完成...</div>
+                  {pageOpened && <div className="gh-details" role="status">等待 GitHub 授权完成…</div>}
                   <button
                     className="gh-link-btn"
+                    disabled={busy}
                     onClick={() => {
                       stopPolling();
                       setDeviceInfo(null);

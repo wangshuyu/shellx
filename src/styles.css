@@ -2220,33 +2220,70 @@ select:focus {
   justify-content: flex-end;
 }
 
+.gh-popover:has(.gh-form) {
+  width: min(440px, calc(100vw - 72px));
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  padding: 26px 28px 20px;
+  border-radius: 14px;
+}
+
 .gh-form {
   width: 100%;
   display: flex;
   flex-direction: column;
+  gap: 16px;
+}
+
+.gh-form .gh-lead {
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.gh-form strong.gh-lead {
+  font-size: 19px;
+  line-height: 1.4;
+}
+
+.gh-form .btn {
+  min-height: 44px;
+  font-size: 15px;
   gap: 8px;
+  border-radius: 8px;
+}
+
+.gh-form .gh-link-btn {
+  font-size: 14px;
+  min-height: 30px;
+}
+
+.gh-form .icon-btn {
+  width: 34px;
+  height: 34px;
 }
 
 .gh-device-code-row {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 9px;
   background: var(--bg-root);
   border: 1px solid var(--border-strong);
 }
 
 .gh-device-code {
+  user-select: all;
   font-family: var(--font-mono);
-  font-size: 18px;
+  font-size: 26px;
   font-weight: 700;
-  letter-spacing: 2px;
+  letter-spacing: 3px;
   color: var(--text-primary);
 }
 
 .gh-notice {
+  user-select: text;
   width: 100%;
   font-size: 11.5px;
   padding: 6px 8px;
