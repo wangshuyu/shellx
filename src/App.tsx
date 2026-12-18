@@ -530,7 +530,7 @@ export default function App() {
         e.preventDefault();
         if (locked) return;
         if (activeTab) {
-          if (activeTab.mode === "sftp") {
+          if (activeTab.mode === "sftp" || splitView) {
             window.dispatchEvent(
               new CustomEvent("shellx:refresh-sftp", { detail: { tabId: activeTab.tabId } }),
             );
@@ -573,7 +573,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, activeTabId, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab]);
+  }, [activeTab, activeTabId, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, splitView]);
 
   const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
     const updated = await api.upsertSession(session);

@@ -17,11 +17,32 @@ pub enum ShellCmd {
     Close,
 }
 
+pub const SFTP_POOL_SIZE: usize = 3;
+
+pub struct SftpPool {
+    pub sessions: Vec<Arc<SftpSession>>,
+    pub max_size: usize,
+}
+
+impl SftpPool {
+    pub fn new() -> Self {
+        Self {
+            sessions: Vec::new(),
+            max_size: SFTP_POOL_SIZE,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.sessions.clear();
+        self.max_size = SFTP_POOL_SIZE;
+    }
+}
+
 pub struct ActiveConnection {
     pub config: SessionConfig,
     pub handle: Arc<Mutex<Arc<Handle<SshHandler>>>>,
     pub shell_tx: mpsc::UnboundedSender<ShellCmd>,
-    pub sftp: Arc<Mutex<Option<Arc<SftpSession>>>>,
+    pub sftp_pool: Arc<Mutex<SftpPool>>,
 }
 
 #[derive(Default)]
@@ -127,7 +148,7 @@ pub async fn ssh_connect(
         config,
         handle: Arc::new(Mutex::new(handle_arc.clone())),
         shell_tx,
-        sftp: Arc::new(Mutex::new(None)),
+        sftp_pool: Arc::new(Mutex::new(SftpPool::new())),
     });
 
     {
@@ -248,7 +269,7 @@ pub async fn ssh_connect(
                         Ok(new_handle) => {
                             let new_arc = Arc::new(new_handle);
                             *conn.handle.lock().await = new_arc.clone();
-                            *conn.sftp.lock().await = None;
+                            conn.sftp_pool.lock().await.clear();
                             open_shell_channel(&new_arc, cur_cols, cur_rows).await
                         }
                         Err(e) => Err(e),

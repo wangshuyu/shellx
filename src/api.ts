@@ -14,6 +14,8 @@ import type {
 } from "./types";
 
 export const api = {
+  readComparisonFile: (tabId: string, protocol: "local" | "sftp" | "ftp", path: string, expectedSize: number, text = false) =>
+    invoke<string>("read_comparison_file", { tabId, protocol, path, expectedSize, text }),
   listSessions: () => invoke<SessionConfig[]>("list_sessions"),
   upsertSession: (session: SessionConfig) =>
     invoke<SessionConfig[]>("upsert_session", { session }),
@@ -67,10 +69,10 @@ export const api = {
     invoke<void>("sftp_rename", { tabId, oldPath, newPath }),
   sftpDelete: (tabId: string, path: string, isDir: boolean) =>
     invoke<void>("sftp_delete", { tabId, path, isDir }),
-  sftpUpload: (tabId: string, localPath: string, remotePath: string) =>
-    invoke<void>("sftp_upload", { tabId, localPath, remotePath }),
-  sftpDownload: (tabId: string, remotePath: string, localPath: string) =>
-    invoke<void>("sftp_download", { tabId, remotePath, localPath }),
+  sftpUpload: (tabId: string, localPath: string, remotePath: string, overwrite = false) =>
+    invoke<void>("sftp_upload", { tabId, localPath, remotePath, overwrite }),
+  sftpDownload: (tabId: string, remotePath: string, localPath: string, overwrite = false) =>
+    invoke<void>("sftp_download", { tabId, remotePath, localPath, overwrite }),
   sftpUploadDir: (
     tabId: string,
     localDir: string,
@@ -119,18 +121,18 @@ export const api = {
   ftpConnect: (tabId: string, config: SessionConfig) =>
     invoke<void>("ftp_connect", { tabId, config }),
   ftpDisconnect: (tabId: string) => invoke<void>("ftp_disconnect", { tabId }),
-  ftpList: (tabId: string, path: string) =>
-    invoke<DirListing>("ftp_list", { tabId, path }),
+  ftpList: (tabId: string, path: string, preserveCwd = false) =>
+    invoke<DirListing>("ftp_list", { tabId, path, preserveCwd }),
   ftpMkdir: (tabId: string, path: string) =>
     invoke<void>("ftp_mkdir", { tabId, path }),
   ftpRename: (tabId: string, oldPath: string, newPath: string) =>
     invoke<void>("ftp_rename", { tabId, oldPath, newPath }),
   ftpDelete: (tabId: string, path: string, isDir: boolean) =>
     invoke<void>("ftp_delete", { tabId, path, isDir }),
-  ftpUpload: (tabId: string, localPath: string, remotePath: string) =>
-    invoke<void>("ftp_upload", { tabId, localPath, remotePath }),
-  ftpDownload: (tabId: string, remotePath: string, localPath: string) =>
-    invoke<void>("ftp_download", { tabId, remotePath, localPath }),
+  ftpUpload: (tabId: string, localPath: string, remotePath: string, overwrite = false) =>
+    invoke<void>("ftp_upload", { tabId, localPath, remotePath, overwrite }),
+  ftpDownload: (tabId: string, remotePath: string, localPath: string, overwrite = false) =>
+    invoke<void>("ftp_download", { tabId, remotePath, localPath, overwrite }),
   ftpUploadDir: (
     tabId: string,
     localDir: string,

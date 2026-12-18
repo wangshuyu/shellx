@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Columns2,
   Download,
   Eye,
   EyeOff,
@@ -22,6 +23,8 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { FileDiffDialog, type DiffSource } from "./FileDiffDialog";
+import { compareDirectories, ComparisonCache, type Comparison, type Difference } from "../compareDirectories";
 import type { AppSettings, ConnStatus, DirListing, FileEntry, SessionConfig, TransferProgress } from "../types";
 
 interface Props {
@@ -34,6 +37,17 @@ interface Props {
   connectSeq: number;
   onStatusChange: (status: ConnStatus, error?: string) => void;
 }
+
+const differenceLabels: Record<Difference, string> = {
+  left: "仅左侧",
+  right: "仅右侧",
+  type: "类型不同",
+  size: "大小不同",
+  content: "内容不同",
+  nested: "子目录有差异",
+  pending: "扫描中",
+  incomplete: "未完整对比",
+};
 
 type SortKey = "name" | "size" | "modified";
 type SortDir = "asc" | "desc";
@@ -239,6 +253,9 @@ export function SftpPane({
   // Each successful descent records both paths, even when their roots have different names.
   const [syncParents, setSyncParents] = useState<[string, string][] | null>(null);
   const syncBrowse = syncParents !== null;
+  const [compare, setCompare] = useState(false);
+  const [diffSources, setDiffSources] = useState<[DiffSource, DiffSource] | null>(null);
+  const [onlyDifferences, setOnlyDifferences] = useState(false);
   const syncing = useRef(false);
   const syncRevision = useRef(0);
   const [showHidden, setShowHidden] = useState<boolean>(true);
@@ -254,7 +271,11 @@ export function SftpPane({
       setSplitRatio(cfg.sftpSplitRatio);
       setTransferHeight(cfg.transferPanelHeight);
       setShowHidden(cfg.showHidden);
-      setLocalHiddenMap(normalizeHiddenMap(cfg.localHiddenPaths));
+      const hidden = normalizeHiddenMap(cfg.localHiddenPaths);
+      setLocalHiddenMap((previous) =>
+        Object.keys(previous).length === Object.keys(hidden).length &&
+        Object.keys(hidden).every((path) => previous[path] === hidden[path]) ? previous : hidden
+      );
       setTransferConcurrency(cfg.transferConcurrency);
       setExcludeRulesText(cfg.transferExcludeRules);
       setGlobalExcludeRulesText(cfg.globalExcludeRules);
@@ -333,27 +354,31 @@ export function SftpPane({
     persistSettingsPatch({ localHiddenPaths: {} });
   };
 
-  const sortedLocal = useMemo(() => {
-    const list = localEntries.filter((e) => {
-      const manualHidden = leftKind === "local" && normalizeLocalKey(e.path) in localHiddenMap;
-      const ruleHidden = matchesExcludePattern(e.name, globalExcludePatterns);
-      if ((manualHidden || ruleHidden) && !showManualHidden) return false;
-      if (isHiddenEntry(e.name) && !showHidden) return false;
-      return true;
-    });
-    return sortEntries(list, localSort);
-  }, [localEntries, localSort, leftKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
+  const includeEntry = useCallback((entry: FileEntry, side: "left" | "right") => {
+    if (!showHidden && isHiddenEntry(entry.name)) return false;
+    if (showManualHidden) return true;
+    const kind = side === "left" ? leftKind : rightKind;
+    if (kind === "local" && normalizeLocalKey(entry.path) in localHiddenMap) return false;
+    return !matchesExcludePattern(entry.name, globalExcludePatterns);
+  }, [leftKind, rightKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
 
-  const sortedRemote = useMemo(() => {
-    const list = remoteEntries.filter((e) => {
-      const manualHidden = rightKind === "local" && normalizeLocalKey(e.path) in localHiddenMap;
-      const ruleHidden = matchesExcludePattern(e.name, globalExcludePatterns);
-      if ((manualHidden || ruleHidden) && !showManualHidden) return false;
-      if (isHiddenEntry(e.name) && !showHidden) return false;
-      return true;
-    });
-    return sortEntries(list, remoteSort);
-  }, [remoteEntries, remoteSort, rightKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
+  const visibleLocal = useMemo(
+    () => sortEntries(localEntries.filter((entry) => includeEntry(entry, "left")), localSort),
+    [localEntries, localSort, includeEntry],
+  );
+  const visibleRemote = useMemo(
+    () => sortEntries(remoteEntries.filter((entry) => includeEntry(entry, "right")), remoteSort),
+    [remoteEntries, remoteSort, includeEntry],
+  );
+
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const differences = compare ? comparison?.differences : null;
+  const sortedLocal = useMemo(() => onlyDifferences && differences
+    ? visibleLocal.filter((entry) => differences.has(entry.name)) : visibleLocal,
+    [visibleLocal, onlyDifferences, differences]);
+  const sortedRemote = useMemo(() => onlyDifferences && differences
+    ? visibleRemote.filter((entry) => differences.has(entry.name)) : visibleRemote,
+    [visibleRemote, onlyDifferences, differences]);
 
   // Close context menu on any outside click / Esc
   useEffect(() => {
@@ -397,12 +422,35 @@ export function SftpPane({
   }, [deletingState]);
 
   const listDirectory = useCallback(
-    (kind: "local" | "remote", target: string) => {
+    (kind: "local" | "remote", target: string, background = false) => {
       if (kind === "local") return api.localList(target);
-      return isFtp ? api.ftpList(tabId, target) : api.sftpList(tabId, target);
+      return isFtp ? api.ftpList(tabId, target, background) : api.sftpList(tabId, target);
     },
     [tabId, isFtp],
   );
+
+  const comparisonOffline = (leftKind === "remote" || rightKind === "remote") && status !== "connected";
+  const scanConcurrency = isFtp && (leftKind === "remote" || rightKind === "remote") ? 1 : transferConcurrency;
+  const comparisonCache = useMemo(() => new ComparisonCache(),
+    [tabId, isFtp, connectSeq, comparisonOffline, includeEntry]);
+  useEffect(() => {
+    if (!compare || loadingLocal || loadingRemote || comparisonOffline) {
+      setComparison(null);
+      return;
+    }
+    const controller = new AbortController();
+    void compareDirectories(
+      localEntries, remoteEntries, includeEntry,
+      (side, path) => listDirectory(side === "left" ? leftKind : rightKind, path, true),
+      (side, entry) => {
+        const kind = side === "left" ? leftKind : rightKind;
+        return api.readComparisonFile(tabId, kind === "local" ? "local" : isFtp ? "ftp" : "sftp", entry.path, entry.size);
+      },
+      controller.signal, setComparison, comparisonCache, scanConcurrency,
+    );
+    return () => controller.abort();
+  }, [compare, localEntries, remoteEntries, includeEntry, listDirectory, leftKind, rightKind,
+    loadingLocal, loadingRemote, comparisonOffline, comparisonCache, scanConcurrency, tabId, isFtp]);
 
   const applyLocal = useCallback((res: DirListing, silent = false) => {
     setLocalPath(res.path);
@@ -518,16 +566,22 @@ export function SftpPane({
     [listDirectory, applyRemote, status, isFtp, error],
   );
 
+  const refreshComparison = useCallback(() => {
+    if (syncing.current) return;
+    comparisonCache.clear();
+    if (localPathRef.current) void loadLocal(localPathRef.current);
+    if (remotePathRef.current) void loadRemote(remotePathRef.current);
+  }, [comparisonCache, loadLocal, loadRemote]);
+
   useEffect(() => {
     const onRefresh = (event: Event) => {
       const detail = (event as CustomEvent<{ tabId?: string }>).detail;
       if (detail?.tabId !== tabId) return;
-      if (localPathRef.current) void loadLocal(localPathRef.current);
-      if (remotePathRef.current) void loadRemote(remotePathRef.current);
+      refreshComparison();
     };
     window.addEventListener("shellx:refresh-sftp", onRefresh);
     return () => window.removeEventListener("shellx:refresh-sftp", onRefresh);
-  }, [tabId, loadLocal, loadRemote]);
+  }, [tabId, refreshComparison]);
 
   const togglePaneKind = (side: "local" | "remote") => {
     if (syncing.current) return;
@@ -690,11 +744,15 @@ export function SftpPane({
   const transferBetween = async (
     fromSide: "local" | "remote",
     entries: FileEntry[],
+    replaceTarget?: FileEntry,
   ) => {
     const toSide: "local" | "remote" = fromSide === "local" ? "remote" : "local";
     const fromKind = fromSide === "local" ? leftKind : rightKind;
     const toKind = toSide === "local" ? leftKind : rightKind;
     const targetBase = toSide === "local" ? localPath : remotePath;
+    if (replaceTarget && (!targetBase || entries.length !== 1 || entries[0].name !== replaceTarget.name)) {
+      throw new Error("对比文件已变化，请重新打开对比窗口");
+    }
     if (!targetBase || entries.length === 0) return;
 
     const setErr = toSide === "local" ? setLocalError : setRemoteError;
@@ -707,10 +765,9 @@ export function SftpPane({
     let currentGroupId: string | null = null;
     try {
       for (const entry of entries) {
-        const dst =
-          toKind === "local"
+        const dst = replaceTarget?.path ?? (toKind === "local"
             ? joinLocal(targetBase, entry.name)
-            : joinRemote(targetBase, entry.name);
+            : joinRemote(targetBase, entry.name));
         if (entry.isDir) {
           currentGroupId = beginDirTransferGroup(entry.name, dirLabel);
         } else {
@@ -729,8 +786,8 @@ export function SftpPane({
                 excludePatterns,
               );
           } else {
-            if (isFtp) await api.ftpUpload(tabId, entry.path, dst);
-            else await api.sftpUpload(tabId, entry.path, dst);
+            if (isFtp) await api.ftpUpload(tabId, entry.path, dst, !!replaceTarget);
+            else await api.sftpUpload(tabId, entry.path, dst, !!replaceTarget);
           }
         } else if (fromKind === "remote" && toKind === "local") {
           if (entry.isDir) {
@@ -744,8 +801,8 @@ export function SftpPane({
                 excludePatterns,
               );
           } else {
-            if (isFtp) await api.ftpDownload(tabId, entry.path, dst);
-            else await api.sftpDownload(tabId, entry.path, dst);
+            if (isFtp) await api.ftpDownload(tabId, entry.path, dst, !!replaceTarget);
+            else await api.sftpDownload(tabId, entry.path, dst, !!replaceTarget);
           }
         } else if (fromKind === "local" && toKind === "local") {
           await api.localCopy(
@@ -774,11 +831,17 @@ export function SftpPane({
           finishDirTransferGroup(currentGroupId);
           currentGroupId = null;
         }
+        comparisonCache.invalidate(dst);
         await reloadTarget();
       }
     } catch (e) {
       const msg = String(e);
       if (currentGroupId) finishDirTransferGroup(currentGroupId, msg);
+      if (replaceTarget) {
+        comparisonCache.invalidate(replaceTarget.path);
+        await reloadTarget();
+        throw e;
+      }
       setErr(`传输失败: ${msg}`);
     }
   };
@@ -787,6 +850,35 @@ export function SftpPane({
   const handleDownloadMany = (entries: FileEntry[]) => transferBetween("remote", entries);
   const handleUpload = (entry: FileEntry) => handleUploadMany([entry]);
   const handleDownload = (entry: FileEntry) => handleDownloadMany([entry]);
+
+  const filePairs = useMemo(() => {
+    const right = new Map(remoteEntries.filter((e) => !e.isDir).map((e) => [e.name, e]));
+    const pairs = new Map<string, [DiffSource, DiffSource]>();
+    const remoteProtocol = isFtp ? "ftp" : "sftp";
+    for (const entry of localEntries) {
+      const other = right.get(entry.name);
+      if (!entry.isDir && other) {
+        pairs.set(entry.name, [
+          { entry, protocol: leftKind === "local" ? "local" : remoteProtocol },
+          { entry: other, protocol: rightKind === "local" ? "local" : remoteProtocol },
+        ]);
+      }
+    }
+    return pairs;
+  }, [localEntries, remoteEntries, leftKind, rightKind, isFtp]);
+
+  const openEntry = (side: "local" | "remote", entry: FileEntry) => {
+    if (entry.isDir) return enterDir(side, entry);
+    const pair = compare && filePairs.get(entry.name);
+    if (pair) return setDiffSources(pair);
+    return side === "local" ? handleUpload(entry) : handleDownload(entry);
+  };
+
+  const entryTitle = (entry: FileEntry) => {
+    if (entry.isDir) return "双击进入目录";
+    if (compare && filePairs.has(entry.name)) return "双击对比文件内容，右键可传输";
+    return "双击传输到另一侧，右键更多操作";
+  };
 
   const navigatePair = async (left: string, right: string, parents: [string, string][]) => {
     if (syncing.current || loadingLocal || loadingRemote) return;
@@ -876,6 +968,7 @@ export function SftpPane({
             if (isFtp) await api.ftpMkdir(tabId, target);
             else await api.sftpMkdir(tabId, target);
           }
+          comparisonCache.invalidate(kind === "local" ? joinLocal(basePath, name.trim()) : joinRemote(basePath, name.trim()));
           if (side === "local") await loadLocal(basePath);
           else await loadRemote(basePath);
         } catch (e) {
@@ -902,6 +995,8 @@ export function SftpPane({
             if (isFtp) await api.ftpRename(tabId, entry.path, nextPath);
             else await api.sftpRename(tabId, entry.path, nextPath);
           }
+          comparisonCache.invalidate(entry.path);
+          comparisonCache.invalidate(kind === "local" ? joinLocal(basePath, nextName.trim()) : joinRemote(basePath, nextName.trim()));
           if (side === "local") await loadLocal(basePath);
           else await loadRemote(basePath);
         } catch (e) {
@@ -945,6 +1040,7 @@ export function SftpPane({
         } else {
           await api.sftpDelete(tabId, entry.path, entry.isDir);
         }
+        comparisonCache.invalidate(entry.path);
       }
       if (side === "local") await loadLocal(localPath);
       else await loadRemote(remotePath);
@@ -1157,10 +1253,43 @@ export function SftpPane({
     const matched = list.filter((item) => selected.has(item.path));
     return matched.length > 0 ? matched : [ctxMenu.entry];
   }, [ctxMenu, sortedLocal, sortedRemote, localSelected, remoteSelected]);
+  const contextPair = ctxTargets.length === 1 ? filePairs.get(ctxTargets[0].name) : undefined;
 
   return (
     <div className="pane-slot" style={{ display: visible ? "flex" : "none" }}>
       <div className="sftp-root">
+        {compare && (
+          <div className="sftp-comparison">
+            <strong aria-live="polite">
+              {comparisonOffline ? "等待连接" : !comparison ? "读取目录中…" :
+                `${comparison.running ? `扫描中（${scanConcurrency} 路）` : "扫描完成"} · ${comparison.scanned} 对子目录 · 已校验 ${comparison.checked} 对文件 · ${comparison.count} 项差异`}
+            </strong>
+            {comparison && comparison.reused > 0 && <span>已复用 {comparison.reused} 项</span>}
+            <button
+              className="sync-pill"
+              title="清除本标签页的对比缓存，重新读取两侧目录和文件内容 (F5)"
+              disabled={loadingLocal || loadingRemote || comparisonOffline}
+              onClick={refreshComparison}
+            >
+              <RefreshCw size={13} />
+              刷新对比 (F5)
+            </button>
+            <label>
+              <input
+                type="checkbox"
+                checked={onlyDifferences}
+                onChange={(e) => setOnlyDifferences(e.target.checked)}
+              />
+              只看差异
+            </label>
+            {comparison && comparison.errors.size > 0 && (
+              <span className="sftp-diff type" title={Array.from(comparison.errors.values()).join("\n")}>
+                {comparison.errors.size} 项未完整对比
+              </span>
+            )}
+            <span>含子目录 · 忽略修改时间 · 双击同名文件查看差异</span>
+          </div>
+        )}
         <div
           ref={panesRef}
           className="sftp-panes"
@@ -1192,6 +1321,19 @@ export function SftpPane({
               >
                 <Link2 size={13} />
                 同步浏览
+              </button>
+              <button
+                className={`sync-pill ${compare ? "active" : ""}`}
+                aria-pressed={compare}
+                disabled={!compare && (!localPath || !remotePath || loadingLocal || loadingRemote)}
+                title="递归比较目录，同大小文件会读取内容并校验 SHA-256，忽略修改时间"
+                onClick={() => {
+                  setCompare(!compare);
+                  setOnlyDifferences(false);
+                }}
+              >
+                <Columns2 size={13} />
+                差异对比
               </button>
               {(hiddenEntriesList.length > 0 || globalExcludePatterns.length > 0) && (
                 <button
@@ -1294,6 +1436,7 @@ export function SftpPane({
                     </tr>
                   )}
                   {sortedLocal.map((entry) => {
+                    const diff = differences?.get(entry.name);
                     const isManualHidden =
                       leftKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
                     const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
@@ -1309,11 +1452,9 @@ export function SftpPane({
                         .filter(Boolean)
                         .join(" ")}
                       onClick={(e) => handleRowClick(e, "local", entry)}
-                      onDoubleClick={() =>
-                        entry.isDir ? enterDir("local", entry) : handleUpload(entry)
-                      }
+                      onDoubleClick={() => openEntry("local", entry)}
                       onContextMenu={(e) => openContextMenu(e, "local", entry)}
-                      title={entry.isDir ? "双击进入目录" : "双击上传到远程当前目录，右键更多操作"}
+                      title={entryTitle(entry)}
                     >
                       <td>
                         <div className="sftp-name-cell">
@@ -1328,6 +1469,7 @@ export function SftpPane({
                             <File size={15} color="#8a8a8a" style={{ flexShrink: 0 }} />
                           )}
                           <span className="sftp-name-text">{entry.name}</span>
+                          {diff && <span className={`sftp-diff ${diff}`} title={comparison?.errors.get(entry.name)}>{differenceLabels[diff]}</span>}
                           {isManualHidden && <span className="hidden-tag">已排除</span>}
                           {!isManualHidden && isRuleHidden && (
                             <span className="hidden-tag">全局排除</span>
@@ -1483,6 +1625,7 @@ export function SftpPane({
                     </tr>
                   ) : (
                     sortedRemote.map((entry) => {
+                      const diff = differences?.get(entry.name);
                       const isManualHidden =
                         rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
                       const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
@@ -1498,11 +1641,9 @@ export function SftpPane({
                           .filter(Boolean)
                           .join(" ")}
                         onClick={(e) => handleRowClick(e, "remote", entry)}
-                        onDoubleClick={() =>
-                          entry.isDir ? enterDir("remote", entry) : handleDownload(entry)
-                        }
+                        onDoubleClick={() => openEntry("remote", entry)}
                         onContextMenu={(e) => openContextMenu(e, "remote", entry)}
-                        title={entry.isDir ? "双击进入目录" : "双击下载到本地当前目录，右键更多操作"}
+                        title={entryTitle(entry)}
                       >
                         <td>
                           <div className="sftp-name-cell">
@@ -1517,6 +1658,7 @@ export function SftpPane({
                               <File size={15} color="#8a8a8a" style={{ flexShrink: 0 }} />
                             )}
                             <span className="sftp-name-text">{entry.name}</span>
+                            {diff && <span className={`sftp-diff ${diff}`} title={comparison?.errors.get(entry.name)}>{differenceLabels[diff]}</span>}
                             {isManualHidden && <span className="hidden-tag">已排除</span>}
                             {!isManualHidden && isRuleHidden && (
                               <span className="hidden-tag">全局排除</span>
@@ -1783,12 +1925,33 @@ export function SftpPane({
         />
       )}
 
+      {diffSources && visible && (
+        <FileDiffDialog
+          tabId={tabId}
+          sources={diffSources}
+          onClose={() => setDiffSources(null)}
+          onTransfer={(from) => transferBetween(
+            from === 0 ? "local" : "remote",
+            [diffSources[from].entry],
+            diffSources[1 - from].entry,
+          )}
+        />
+      )}
       {ctxMenu && (
         <div
           className="ctx-menu"
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {contextPair && (
+            <button className="ctx-item" onClick={() => {
+              setCtxMenu(null);
+              setDiffSources(contextPair);
+            }}>
+              <Columns2 size={13} />
+              对比文件
+            </button>
+          )}
           {ctxTargets.length > 0 && (
             <button
               className="ctx-item"

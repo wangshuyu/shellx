@@ -562,6 +562,7 @@ select:focus {
 }
 
 .sftp-pane-header {
+  container-type: inline-size;
   padding: 8px 12px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
@@ -618,6 +619,67 @@ select:focus {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: #93c5fd;
+}
+
+.sftp-comparison {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 6px 12px;
+  color: var(--text-secondary);
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.sftp-comparison strong {
+  color: var(--text-primary);
+}
+
+.sftp-comparison label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.sftp-diff {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  font-size: 11px;
+  border-radius: 4px;
+  color: #f9c779;
+  background: #f59e0b20;
+}
+
+.sftp-diff.left {
+  color: #93c5fd;
+  background: #3b82f626;
+}
+
+.sftp-diff.right {
+  color: #6ee7b7;
+  background: #10b98122;
+}
+
+.sftp-diff.pending {
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+}
+
+.sftp-diff.incomplete,
+.sftp-diff.type {
+  color: #fca5a5;
+  background: #ef444422;
+}
+
+@container (max-width: 500px) {
+  .sync-pill {
+    font-size: 0;
+    gap: 0;
+  }
 }
 
 .sftp-path-input {

@@ -447,9 +447,9 @@ export function SettingsPane({
                     <SlidersHorizontal size={16} />
                   </div>
                   <div className="settings-card-info">
-                    <div className="settings-card-title">文件夹并发传输数</div>
+                    <div className="settings-card-title">文件夹传输与差异扫描并发数</div>
                     <div className="settings-card-desc">
-                      递归上传、下载或本地复制目录时的最大并发文件数（SFTP / 本地复制生效）。
+                      控制 SFTP 和本地目录传输、差异扫描的最大并发数。FTP 连接按顺序处理。
                     </div>
                   </div>
                 </div>

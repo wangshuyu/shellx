@@ -1,5 +1,5 @@
 use crate::sftp::{
-    matches_exclude_pattern, sanitize_windows_filename, DirListing, FileEntry, TransferProgress,
+    matches_exclude_pattern, resume_offset, sanitize_windows_filename, DirListing, FileEntry, TransferProgress,
 };
 use crate::store::SessionConfig;
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ pub struct FtpState {
     pub connections: Arc<Mutex<HashMap<String, Arc<Mutex<FtpStream>>>>>,
 }
 
-fn get_ftp(state: &FtpState, tab_id: &str) -> Result<Arc<Mutex<FtpStream>>, String> {
+pub(crate) fn get_ftp(state: &FtpState, tab_id: &str) -> Result<Arc<Mutex<FtpStream>>, String> {
     state
         .connections
         .lock()
@@ -89,19 +89,28 @@ pub async fn ftp_list(
     state: State<'_, FtpState>,
     tab_id: String,
     path: String,
+    preserve_cwd: Option<bool>,
 ) -> Result<DirListing, String> {
     let conn = get_ftp(&state, &tab_id)?;
     tokio::task::spawn_blocking(move || {
         let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
+        let previous = if preserve_cwd.unwrap_or(false) {
+            Some(stream.pwd().map_err(|e| format!("读取 FTP 工作目录失败: {e}"))?)
+        } else {
+            None
+        };
         if !path.trim().is_empty() {
             stream
                 .cwd(path.trim())
                 .map_err(|e| format!("切换 FTP 目录失败 ({}): {e}", path.trim()))?;
         }
         let cwd = stream.pwd().unwrap_or_else(|_| "/".to_string());
-        let lines = stream
-            .list(None)
-            .map_err(|e| format!("读取 FTP 目录失败 ({cwd}): {e}"))?;
+        let listing = stream.list(None);
+        // A background comparison must restore the session even if LIST failed.
+        if let Some(previous) = previous {
+            stream.cwd(&previous).map_err(|e| format!("恢复 FTP 工作目录失败: {e}"))?;
+        }
+        let lines = listing.map_err(|e| format!("读取 FTP 目录失败 ({cwd}): {e}"))?;
 
         let mut entries = Vec::new();
         for line in lines {
@@ -205,17 +214,14 @@ fn upload_single_ftp(
     tab_id: &str,
     local_path: &Path,
     remote_path: &str,
+    overwrite: bool,
 ) -> Result<(), String> {
     let mut file =
         std::fs::File::open(local_path).map_err(|e| format!("打开本地文件失败: {e}"))?;
     let total = file.metadata().map(|m| m.len()).unwrap_or(0);
 
     let remote_size = stream.size(remote_path).unwrap_or(0) as u64;
-    let resume_offset = if remote_size > 0 && remote_size < total {
-        remote_size
-    } else {
-        0
-    };
+    let resume_offset = resume_offset(remote_size, total, overwrite);
 
     let transfer_id = Uuid::new_v4().to_string();
     let base_name = local_path
@@ -276,6 +282,7 @@ fn download_single_ftp(
     tab_id: &str,
     remote_path: &str,
     local_path: &Path,
+    overwrite: bool,
 ) -> Result<(), String> {
     let transfer_id = Uuid::new_v4().to_string();
     let base_name = remote_path.rsplit('/').next().unwrap_or(remote_path);
@@ -290,11 +297,7 @@ fn download_single_ftp(
     let local_path = sanitized_local.as_path();
     let total = stream.size(remote_path).unwrap_or(0) as u64;
     let local_size = std::fs::metadata(local_path).ok().map(|m| m.len()).unwrap_or(0);
-    let resume_offset = if local_size > 0 && local_size < total {
-        local_size
-    } else {
-        0
-    };
+    let resume_offset = resume_offset(local_size, total, overwrite);
 
     let file_name = if resume_offset > 0 {
         format!("{base_name} (续传)")
@@ -365,11 +368,12 @@ pub async fn ftp_upload(
     tab_id: String,
     local_path: String,
     remote_path: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_ftp(&state, &tab_id)?;
     tokio::task::spawn_blocking(move || {
         let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
-        upload_single_ftp(&app, &mut stream, &tab_id, Path::new(&local_path), &remote_path)
+        upload_single_ftp(&app, &mut stream, &tab_id, Path::new(&local_path), &remote_path, overwrite.unwrap_or(false))
     })
     .await
     .map_err(|e| format!("FTP 上传任务异常: {e}"))?
@@ -382,11 +386,12 @@ pub async fn ftp_download(
     tab_id: String,
     remote_path: String,
     local_path: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_ftp(&state, &tab_id)?;
     tokio::task::spawn_blocking(move || {
         let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
-        download_single_ftp(&app, &mut stream, &tab_id, &remote_path, Path::new(&local_path))
+        download_single_ftp(&app, &mut stream, &tab_id, &remote_path, Path::new(&local_path), overwrite.unwrap_or(false))
     })
     .await
     .map_err(|e| format!("FTP 下载任务异常: {e}"))?
@@ -423,7 +428,7 @@ pub async fn ftp_upload_dir(
                 if meta.is_dir() {
                     stack.push((child_local, child_remote));
                 } else {
-                    upload_single_ftp(&app, &mut stream, &tab_id, &child_local, &child_remote)?;
+                    upload_single_ftp(&app, &mut stream, &tab_id, &child_local, &child_remote, false)?;
                 }
             }
         }
@@ -470,7 +475,7 @@ pub async fn ftp_download_dir(
                 if file.is_directory() {
                     stack.push((child_remote, child_local));
                 } else {
-                    download_single_ftp(&app, &mut stream, &tab_id, &child_remote, &child_local)?;
+                    download_single_ftp(&app, &mut stream, &tab_id, &child_remote, &child_local, false)?;
                 }
             }
         }

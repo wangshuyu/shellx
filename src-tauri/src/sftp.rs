@@ -1,5 +1,7 @@
 use crate::ftp::FtpState;
-use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState};
+use base64::Engine;
+use ring::digest::{Context, SHA256};
+use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState, SftpPool};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use serde::Serialize;
@@ -133,7 +135,7 @@ async fn open_sftp_on_handle(
     .map_err(|_| "打开 SFTP 会话超时".to_string())?
 }
 
-fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, slot: Arc<tokio::sync::Mutex<Option<Arc<SftpSession>>>>) {
+fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, pool: Arc<tokio::sync::Mutex<SftpPool>>) {
     let weak = Arc::downgrade(sftp);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(25));
@@ -145,12 +147,8 @@ fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, slot: Arc<tokio::sync::Mutex<Op
             };
             let alive = tokio::time::timeout(Duration::from_secs(10), session.metadata(".")).await;
             if !matches!(alive, Ok(Ok(_))) {
-                let mut guard = slot.lock().await;
-                if let Some(cur) = guard.as_ref() {
-                    if Arc::ptr_eq(cur, &session) {
-                        *guard = None;
-                    }
-                }
+                let mut guard = pool.lock().await;
+                guard.sessions.retain(|cur| !Arc::ptr_eq(cur, &session));
                 break;
             }
         }
@@ -158,30 +156,44 @@ fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, slot: Arc<tokio::sync::Mutex<Op
 }
 
 async fn get_or_open_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSession>, String> {
-    let mut guard = conn.sftp.lock().await;
-    if let Some(existing) = guard.as_ref() {
-        return Ok(existing.clone());
+    let mut guard = conn.sftp_pool.lock().await;
+
+    if let Some(best) = guard.sessions.iter().min_by_key(|s| Arc::strong_count(s)) {
+        if Arc::strong_count(best) <= 1 || guard.sessions.len() >= guard.max_size {
+            return Ok(best.clone());
+        }
     }
 
     let handle = conn.handle.lock().await.clone();
     let session = match open_sftp_on_handle(&handle).await {
         Ok(s) => s,
+        Err(_) if !guard.sessions.is_empty() => {
+            // Server likely caps concurrent SFTP channels; stop expanding and reuse least-loaded channel
+            guard.max_size = guard.sessions.len();
+            return Ok(guard
+                .sessions
+                .iter()
+                .min_by_key(|s| Arc::strong_count(s))
+                .unwrap()
+                .clone());
+        }
         Err(_) => {
             // Underlying SSH transport may have been dropped (e.g., JumpServer idle timeout); reconnect transparently
             let new_handle = Arc::new(establish_ssh_handle(&conn.config).await?);
             *conn.handle.lock().await = new_handle.clone();
+            guard.clear();
             open_sftp_on_handle(&new_handle).await?
         }
     };
 
     let arc = Arc::new(session);
-    *guard = Some(arc.clone());
-    spawn_sftp_keepalive(&arc, conn.sftp.clone());
+    guard.sessions.push(arc.clone());
+    spawn_sftp_keepalive(&arc, conn.sftp_pool.clone());
     Ok(arc)
 }
 
 async fn reset_and_reopen_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSession>, String> {
-    *conn.sftp.lock().await = None;
+    conn.sftp_pool.lock().await.clear();
     get_or_open_sftp(conn).await
 }
 
@@ -283,6 +295,111 @@ async fn list_with_sftp(sftp: &SftpSession, path: &str) -> Result<DirListing, St
     })
 }
 
+const MAX_DIFF_TEXT: usize = 2 * 1024 * 1024;
+
+enum ComparisonData {
+    Digest(Context),
+    Text(Vec<u8>),
+}
+
+impl ComparisonData {
+    fn push(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Digest(hash) => hash.update(bytes),
+            // Drain a changed FTP file without buffering more than the preview limit.
+            Self::Text(data) if data.len() + bytes.len() <= MAX_DIFF_TEXT => data.extend_from_slice(bytes),
+            Self::Text(_) => {}
+        }
+    }
+
+    fn finish(self) -> Result<String, String> {
+        match self {
+            Self::Digest(hash) => Ok(base64::engine::general_purpose::STANDARD.encode(hash.finish().as_ref())),
+            Self::Text(data) if data.contains(&0) => Err("二进制文件不支持文本对比".into()),
+            Self::Text(data) => String::from_utf8(data).map_err(|_| "仅支持 UTF-8 文本文件".into()),
+        }
+    }
+}
+
+async fn read_comparison_stream(
+    mut file: impl tokio::io::AsyncRead + Unpin,
+    mut data: ComparisonData,
+) -> Result<(ComparisonData, u64), String> {
+    let mut buf = vec![0; 64 * 1024];
+    let mut size = 0;
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(30), file.read(&mut buf))
+            .await
+            .map_err(|_| "读取文件超时".to_string())?
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok((data, size));
+        }
+        data.push(&buf[..n]);
+        size += n as u64;
+    }
+}
+
+#[tauri::command]
+pub async fn read_comparison_file(
+    ssh_state: State<'_, AppState>,
+    ftp_state: State<'_, FtpState>,
+    tab_id: String,
+    protocol: String,
+    path: String,
+    expected_size: u64,
+    text: bool,
+) -> Result<String, String> {
+    let mut data = if text {
+        if expected_size > MAX_DIFF_TEXT as u64 {
+            return Err("文本对比仅支持单个文件不超过 2 MiB".into());
+        }
+        ComparisonData::Text(Vec::with_capacity(expected_size as usize))
+    } else {
+        ComparisonData::Digest(Context::new(&SHA256))
+    };
+    let (data, size) = match protocol.as_str() {
+        "local" => {
+            let file = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
+            read_comparison_stream(file, data).await?
+        }
+        "sftp" => {
+            let conn = get_connection(&ssh_state, &tab_id).await?;
+            let sftp = get_or_open_sftp(&conn).await?;
+            let file = tokio::time::timeout(Duration::from_secs(15), sftp.open(&path))
+                .await
+                .map_err(|_| "打开远程文件超时".to_string())?
+                .map_err(|e| e.to_string())?;
+            read_comparison_stream(file, data).await?
+        }
+        "ftp" => {
+            let conn = crate::ftp::get_ftp(&ftp_state, &tab_id)?;
+            tokio::task::spawn_blocking(move || {
+                let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
+                let size = stream.retr(&path, |reader| {
+                    let mut size = 0;
+                    let mut buf = vec![0; 64 * 1024];
+                    loop {
+                        let n = std::io::Read::read(reader, &mut buf)
+                            .map_err(suppaftp::FtpError::ConnectionError)?;
+                        if n == 0 {
+                            return Ok(size);
+                        }
+                        data.push(&buf[..n]);
+                        size += n as u64;
+                    }
+                }).map_err(|e| e.to_string())?;
+                Ok::<_, String>((data, size))
+            }).await.map_err(|e| e.to_string())??
+        }
+        _ => return Err("未知文件来源".to_string()),
+    };
+    if size != expected_size {
+        return Err("文件大小已变化，请刷新后重试".to_string());
+    }
+    data.finish()
+}
+
 #[tauri::command]
 pub async fn sftp_list(
     state: State<'_, AppState>,
@@ -377,12 +494,26 @@ pub async fn sftp_delete(
     }
 }
 
+// An explicit replacement must never preserve bytes from the old file.
+pub(crate) fn resume_offset(existing: u64, total: u64, overwrite: bool) -> u64 {
+    if !overwrite && existing < total { existing } else { 0 }
+}
+
+#[test]
+fn explicit_overwrite_disables_resume() {
+    assert_eq!(resume_offset(3, 10, true), 0);
+    assert_eq!(resume_offset(3, 10, false), 3);
+    assert_eq!(resume_offset(10, 10, false), 0);
+    assert_eq!(resume_offset(10, 3, false), 0);
+}
+
 async fn upload_single_sftp(
     app: &AppHandle,
     sftp: &SftpSession,
     tab_id: &str,
     local_path: &Path,
     remote_path: &str,
+    overwrite: bool,
 ) -> Result<(), String> {
     let mut local_file = tokio::fs::File::open(local_path)
         .await
@@ -396,11 +527,7 @@ async fn upload_single_sftp(
         .ok()
         .and_then(|m| m.size)
         .unwrap_or(0);
-    let resume_offset = if remote_size > 0 && remote_size < total {
-        remote_size
-    } else {
-        0
-    };
+    let resume_offset = resume_offset(remote_size, total, overwrite);
 
     let mut remote_file = if resume_offset > 0 {
         local_file
@@ -486,6 +613,7 @@ async fn download_single_sftp(
     tab_id: &str,
     remote_path: &str,
     local_path: &Path,
+    overwrite: bool,
 ) -> Result<(), String> {
     let local_path = sanitize_local_target(local_path);
     let local_path = local_path.as_path();
@@ -501,11 +629,7 @@ async fn download_single_sftp(
         .ok()
         .map(|m| m.len())
         .unwrap_or(0);
-    let resume_offset = if local_size > 0 && local_size < total {
-        local_size
-    } else {
-        0
-    };
+    let resume_offset = resume_offset(local_size, total, overwrite);
 
     let mut remote_file = sftp
         .open(remote_path)
@@ -595,14 +719,15 @@ pub async fn sftp_upload(
     tab_id: String,
     local_path: String,
     remote_path: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_connection(&state, &tab_id).await?;
     let sftp = get_or_open_sftp(&conn).await?;
-    match upload_single_sftp(&app, &sftp, &tab_id, Path::new(&local_path), &remote_path).await {
+    match upload_single_sftp(&app, &sftp, &tab_id, Path::new(&local_path), &remote_path, overwrite.unwrap_or(false)).await {
         Ok(()) => Ok(()),
         Err(err) if is_session_closed_err(&err) => {
             let fresh = reset_and_reopen_sftp(&conn).await?;
-            upload_single_sftp(&app, &fresh, &tab_id, Path::new(&local_path), &remote_path).await
+            upload_single_sftp(&app, &fresh, &tab_id, Path::new(&local_path), &remote_path, overwrite.unwrap_or(false)).await
         }
         Err(err) => Err(err),
     }
@@ -615,14 +740,15 @@ pub async fn sftp_download(
     tab_id: String,
     remote_path: String,
     local_path: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_connection(&state, &tab_id).await?;
     let sftp = get_or_open_sftp(&conn).await?;
-    match download_single_sftp(&app, &sftp, &tab_id, &remote_path, Path::new(&local_path)).await {
+    match download_single_sftp(&app, &sftp, &tab_id, &remote_path, Path::new(&local_path), overwrite.unwrap_or(false)).await {
         Ok(()) => Ok(()),
         Err(err) if is_session_closed_err(&err) => {
             let fresh = reset_and_reopen_sftp(&conn).await?;
-            download_single_sftp(&app, &fresh, &tab_id, &remote_path, Path::new(&local_path)).await
+            download_single_sftp(&app, &fresh, &tab_id, &remote_path, Path::new(&local_path), overwrite.unwrap_or(false)).await
         }
         Err(err) => Err(err),
     }
@@ -682,12 +808,12 @@ pub async fn sftp_upload_dir(
         join_set.spawn(async move {
             let _permit = permit;
             let sftp = get_or_open_sftp(&conn_c).await?;
-            match upload_single_sftp(&app_c, &sftp, &tab_c, &child_local, &child_remote).await {
+            match upload_single_sftp(&app_c, &sftp, &tab_c, &child_local, &child_remote, false).await {
                 Ok(()) => Ok(()),
                 Err(err) if is_session_closed_err(&err) => {
                     let fresh = reset_and_reopen_sftp(&conn_c).await?;
                     let _ = fresh.create_dir(&parent_remote).await;
-                    upload_single_sftp(&app_c, &fresh, &tab_c, &child_local, &child_remote).await
+                    upload_single_sftp(&app_c, &fresh, &tab_c, &child_local, &child_remote, false).await
                 }
                 Err(err) => Err(err),
             }
@@ -755,11 +881,11 @@ pub async fn sftp_download_dir(
         join_set.spawn(async move {
             let _permit = permit;
             let sftp = get_or_open_sftp(&conn_c).await?;
-            match download_single_sftp(&app_c, &sftp, &tab_c, &child_remote, &child_local).await {
+            match download_single_sftp(&app_c, &sftp, &tab_c, &child_remote, &child_local, false).await {
                 Ok(()) => Ok(()),
                 Err(err) if is_session_closed_err(&err) => {
                     let fresh = reset_and_reopen_sftp(&conn_c).await?;
-                    download_single_sftp(&app_c, &fresh, &tab_c, &child_remote, &child_local).await
+                    download_single_sftp(&app_c, &fresh, &tab_c, &child_remote, &child_local, false).await
                 }
                 Err(err) => Err(err),
             }

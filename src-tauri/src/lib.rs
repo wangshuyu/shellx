@@ -102,6 +102,7 @@ pub fn run() {
             ssh::ssh_resize,
             ssh::ssh_disconnect,
             sftp::sftp_list,
+            sftp::read_comparison_file,
             sftp::sftp_mkdir,
             sftp::sftp_rename,
             sftp::sftp_delete,
