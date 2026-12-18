@@ -1,3 +1,4 @@
+import type { SessionDrop } from "./sessionFolders";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
@@ -17,6 +18,10 @@ export const api = {
   readComparisonFile: (tabId: string, protocol: "local" | "sftp" | "ftp", path: string, expectedSize: number, text = false) =>
     invoke<string>("read_comparison_file", { tabId, protocol, path, expectedSize, text }),
   listSessions: () => invoke<SessionConfig[]>("list_sessions"),
+  moveSession: (id: string, target: SessionDrop) =>
+    invoke<SessionConfig[]>("move_session", { id, ...target }),
+  changeGroup: (oldName: string | null, newName: string | null) =>
+    invoke<string[]>("change_group", { oldName, newName }),
   upsertSession: (session: SessionConfig) =>
     invoke<SessionConfig[]>("upsert_session", { session }),
   deleteSession: (id: string) => invoke<SessionConfig[]>("delete_session", { id }),

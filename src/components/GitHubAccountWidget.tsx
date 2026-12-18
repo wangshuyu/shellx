@@ -112,6 +112,17 @@ export function GitHubAccountWidget({
     }
   };
 
+  const handleSyncError = (err: unknown) => {
+    const message = String(err);
+    if (message.startsWith("GITHUB_AUTH_REQUIRED:")) {
+      // Keep the stored Gist association for reauthorization with the same account.
+      setStatus({ loggedIn: false });
+      setNotice({ kind: "err", text: "GitHub 授权已失效 (401)，请用原账号重新登录后重试。本地会话未被修改。" });
+      return;
+    }
+    setNotice({ kind: "err", text: message });
+  };
+
   const handleBackup = async () => {
     setNotice(null);
     setBusy(true);
@@ -121,7 +132,7 @@ export function GitHubAccountWidget({
       onBackedUp();
       setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话到私有 Gist` });
     } catch (err) {
-      setNotice({ kind: "err", text: String(err) });
+      handleSyncError(err);
     } finally {
       setBusy(false);
     }
@@ -144,7 +155,7 @@ export function GitHubAccountWidget({
       api.githubStatus().then(setStatus).catch(console.error);
       setNotice({ kind: "ok", text: `已恢复 ${res.sessions.length} 个会话` });
     } catch (err) {
-      setNotice({ kind: "err", text: String(err) });
+      handleSyncError(err);
     } finally {
       setBusy(false);
     }

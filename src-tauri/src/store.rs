@@ -332,7 +332,7 @@ pub fn upsert_session(
         session.id = Uuid::new_v4().to_string();
     }
     if session.group.trim().is_empty() {
-        session.group = "默认分组".to_string();
+        session.group = DEFAULT_GROUP.to_string();
     }
     if let Some(existing) = sessions.iter_mut().find(|s| s.id == session.id) {
         *existing = session;
@@ -355,4 +355,193 @@ pub fn delete_session(
     let to_save = encrypt_sessions(sessions.clone(), key)?;
     save_raw_sessions(&to_save)?;
     Ok(sessions)
+}
+
+const DEFAULT_GROUP: &str = "默认分组";
+
+fn place_session(
+    sessions: &mut Vec<SessionConfig>,
+    id: &str,
+    group: &str,
+    anchor_id: Option<&str>,
+    after: bool,
+) -> Result<(), String> {
+    let source = sessions.iter().position(|s| s.id == id).ok_or("会话不存在")?;
+    let in_group = |s: &SessionConfig| {
+        let name = s.group.trim();
+        name == group || (name.is_empty() && group == DEFAULT_GROUP)
+    };
+    let index = match anchor_id {
+        Some(anchor) => {
+            let pos = sessions
+                .iter()
+                .position(|s| s.id == anchor && s.id != id && in_group(s))
+                .ok_or("目标会话已变更，请刷新后重试")?;
+            pos + usize::from(after)
+        }
+        None => sessions.iter().rposition(in_group).map_or(sessions.len(), |i| i + 1),
+    };
+    let mut session = sessions.remove(source);
+    session.group = group.to_owned();
+    sessions.insert(index - usize::from(source < index), session);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn move_session(
+    state: State<'_, MasterKeyState>,
+    id: String,
+    group: String,
+    anchor_id: Option<String>,
+    after: bool,
+) -> Result<Vec<SessionConfig>, String> {
+    let key = active_key(&state)?;
+    let mut sessions = load_raw_sessions()?;
+    let group = group.trim();
+    if group.is_empty() {
+        return Err("请选择目标文件夹".into());
+    }
+    place_session(&mut sessions, &id, group, anchor_id.as_deref(), after)?;
+    let updated = decrypt_sessions(sessions.clone(), key)?;
+    save_raw_sessions(&sessions)?;
+    Ok(updated)
+}
+
+fn edit_group(
+    groups: &mut Vec<String>,
+    sessions: &mut [SessionConfig],
+    old: Option<&str>,
+    new: Option<&str>,
+) -> Result<bool, String> {
+    let exists = |name: &str| {
+        name == DEFAULT_GROUP
+            || groups.iter().any(|g| g.trim() == name)
+            || sessions.iter().any(|s| s.group.trim() == name)
+    };
+    if let Some(name) = old {
+        if name.is_empty() || name == DEFAULT_GROUP || !exists(name) {
+            return Err("无法修改默认文件夹或不存在的文件夹".into());
+        }
+    }
+    if let Some(name) = new {
+        if name.is_empty() || name == "默认文件夹" || exists(name) {
+            return Err("文件夹名称为空或已存在".into());
+        }
+    } else if old.is_none() {
+        return Err("请指定文件夹".into());
+    }
+
+    let mut moved = false;
+    if let Some(name) = old {
+        groups.retain(|g| g.trim() != name);
+        for session in sessions.iter_mut().filter(|s| s.group.trim() == name) {
+            session.group = new.unwrap_or(DEFAULT_GROUP).to_owned();
+            moved = true;
+        }
+    }
+    if let Some(name) = new {
+        groups.push(name.to_owned());
+    }
+    Ok(moved)
+}
+
+#[tauri::command]
+pub fn change_group(
+    state: State<'_, MasterKeyState>,
+    old_name: Option<String>,
+    new_name: Option<String>,
+) -> Result<Vec<String>, String> {
+    active_key(&state)?;
+    let mut settings = crate::settings::load_settings();
+    // Only group metadata changes. Keep stored secrets in their original form.
+    let original = load_raw_sessions()?;
+    let mut sessions = original.clone();
+    let moved = edit_group(
+        &mut settings.custom_groups,
+        &mut sessions,
+        old_name.as_deref().map(str::trim),
+        new_name.as_deref().map(str::trim),
+    )?;
+    settings.backup_dirty = true;
+    if moved {
+        save_raw_sessions(&sessions)?;
+    }
+    if let Err(error) = crate::settings::save_settings_to_disk(&settings) {
+        if moved {
+            save_raw_sessions(&original)
+                .map_err(|e| format!("{error}，回滚会话失败: {e}"))?;
+        }
+        return Err(error);
+    }
+    Ok(settings.custom_groups)
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn session(group: &str) -> SessionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "1", "name": "test", "group": group, "host": "localhost",
+            "port": 22, "username": "test", "authType": "password", "password": "enc:test"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn reorder_sessions_across_and_within_folders() {
+        let mut sessions = vec![session("A"), session("B"), session("A"), session("A")];
+        for (i, s) in sessions.iter_mut().enumerate() {
+            s.id = i.to_string();
+        }
+        let ids = |list: &[SessionConfig]| list.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        place_session(&mut sessions, "0", "A", Some("3"), true).unwrap();
+        assert_eq!(ids(&sessions), ["1", "2", "3", "0"]);
+        place_session(&mut sessions, "0", "A", Some("2"), false).unwrap();
+        assert_eq!(ids(&sessions), ["1", "0", "2", "3"]);
+        place_session(&mut sessions, "1", "A", Some("2"), false).unwrap();
+        assert_eq!(ids(&sessions), ["0", "1", "2", "3"]);
+        assert_eq!(sessions[1].group, "A");
+        assert_eq!(sessions[1].password.as_deref(), Some("enc:test"));
+        place_session(&mut sessions, "1", "B", None, true).unwrap();
+        assert_eq!(ids(&sessions), ["0", "2", "3", "1"]);
+        assert!(place_session(&mut sessions, "2", "A", Some("1"), true).is_err());
+        assert!(place_session(&mut sessions, "2", "A", Some("2"), true).is_err());
+        assert_eq!(ids(&sessions), ["0", "2", "3", "1"]);
+    }
+
+    #[test]
+    fn manage_empty_and_populated_groups() {
+        let mut groups = vec![];
+        let mut sessions = [session(" A "), session("A"), session("B")];
+        assert!(!edit_group(&mut groups, &mut sessions, None, Some("C")).unwrap());
+        assert!(!edit_group(&mut groups, &mut sessions, Some("C"), None).unwrap());
+        assert!(edit_group(&mut groups, &mut sessions, Some("A"), Some("D")).unwrap());
+        assert_eq!(groups, ["D"]);
+        assert_eq!(sessions[0].group, "D");
+        assert!(edit_group(&mut groups, &mut sessions, Some("D"), None).unwrap());
+        assert!(groups.is_empty());
+        assert_eq!(sessions[0].group, DEFAULT_GROUP);
+        assert_eq!(sessions[1].group, DEFAULT_GROUP);
+        assert_eq!(sessions[2].group, "B");
+        assert_eq!(sessions[0].password.as_deref(), Some("enc:test"));
+    }
+
+    #[test]
+    fn reject_invalid_changes_before_mutation() {
+        let mut groups = vec!["A".to_owned()];
+        let mut sessions = [session("B")];
+        for (old, new) in [
+            (None, Some("")),
+            (Some(DEFAULT_GROUP), None),
+            (Some("A"), Some("B")),
+            (Some("B"), Some("A")),
+            (None, Some(DEFAULT_GROUP)),
+            (None, Some("默认文件夹")),
+        ] {
+            assert!(edit_group(&mut groups, &mut sessions, old, new).is_err());
+        }
+        assert_eq!(groups, ["A"]);
+        assert_eq!(sessions[0].group, "B");
+    }
 }

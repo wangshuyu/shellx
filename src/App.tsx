@@ -1,3 +1,4 @@
+import { DEFAULT_GROUP, type SessionDrop } from "./sessionFolders";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -18,6 +19,7 @@ import { api } from "./api";
 import { BottomLogPanel } from "./components/BottomLogPanel";
 import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
 import { LayoutControls } from "./components/LayoutControls";
+import { GroupManager, type GroupAction } from "./components/GroupManager";
 import { SessionManagerPane } from "./components/SessionManagerPane";
 import { SessionModal } from "./components/SessionModal";
 import { SessionSidebar } from "./components/SessionSidebar";
@@ -137,6 +139,7 @@ function buildLegacyMigrationPatch(cfg: AppSettings): Partial<AppSettings> | nul
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
+  const [groupAction, setGroupAction] = useState<GroupAction | null>(null);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -380,11 +383,11 @@ export default function App() {
   );
 
   const existingGroups = useMemo(() => {
-    const set = new Set<string>(["默认分组", ...customGroups]);
+    const set = new Set<string>([DEFAULT_GROUP, ...customGroups]);
     sessions.forEach((s) => {
       if (s.group.trim()) set.add(s.group.trim());
     });
-    return Array.from(set);
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [sessions, customGroups]);
 
   const markBackupDirty = useCallback(() => {
@@ -397,21 +400,18 @@ export default function App() {
     api.patchAppSettings({ backupDirty: false }).catch(console.error);
   }, []);
 
-  const handleAddGroup = (name: string) => {
-    const trimmed = name.trim();
-    if (!trimmed || customGroups.includes(trimmed)) return;
-    const next = [...customGroups, trimmed];
-    setCustomGroups(next);
-    api.patchAppSettings({ customGroups: next, backupDirty: true }).catch(console.error);
+  const handleGroupChange = async (oldName: string | null, newName: string | null) => {
+    const groups = await api.changeGroup(oldName, newName);
+    setCustomGroups(groups);
     setHasUnsyncedChanges(true);
-  };
-
-  const handleDeleteGroup = (group: string) => {
-    if (!customGroups.includes(group)) return;
-    const next = customGroups.filter((g) => g !== group);
-    setCustomGroups(next);
-    api.patchAppSettings({ customGroups: next, backupDirty: true }).catch(console.error);
-    setHasUnsyncedChanges(true);
+    if (oldName) {
+      const move = (s: SessionConfig) =>
+        s.group.trim() === oldName ? { ...s, group: newName ?? DEFAULT_GROUP } : s;
+      setSessions((prev) => prev.map(move));
+      setTabs((prev) => prev.map((tab) =>
+        tab.session.group.trim() === oldName ? { ...tab, session: move(tab.session) } : tab,
+      ));
+    }
   };
 
   const openNewSessionModal = (group?: string) => {
@@ -526,6 +526,7 @@ export default function App() {
   // F5 => refresh active pane/session without reloading WebView; Alt+1/2/O shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (groupAction) return;
       if (e.key === "F5") {
         e.preventDefault();
         if (locked) return;
@@ -573,7 +574,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, activeTabId, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, splitView]);
+  }, [activeTab, activeTabId, groupAction, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, splitView]);
 
   const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
     const updated = await api.upsertSession(session);
@@ -598,13 +599,15 @@ export default function App() {
     }
   };
 
-  const handleRenameSession = async (session: SessionConfig, newName: string) => {
-    const updatedSession: SessionConfig = { ...session, name: newName };
-    const updated = await api.upsertSession(updatedSession);
+  const updateSidebarSession = async (session: SessionConfig, target?: SessionDrop) => {
+    const updated = target
+      ? await api.moveSession(session.id, target)
+      : await api.upsertSession(session);
+    const updatedSession = updated.find((s) => s.id === session.id) ?? session;
     setSessions(updated);
     markBackupDirty();
     setTabs((prev) =>
-      prev.map((t) => (t.session.id === session.id ? { ...t, session: updatedSession } : t)),
+      prev.map((t) => (t.session.id === updatedSession.id ? { ...t, session: updatedSession } : t)),
     );
   };
 
@@ -727,7 +730,7 @@ export default function App() {
             <SessionSidebar
               width={sidebarWidth}
               sessions={sessions}
-              customGroups={customGroups}
+              groups={existingGroups}
               onConnect={(s) => openSessionTab(s, false)}
               onConnectNewTab={(s) => openSessionTab(s, true)}
               onEdit={(s) => {
@@ -735,11 +738,11 @@ export default function App() {
                 setNewSessionGroup(undefined);
                 setModalOpen(true);
               }}
-              onRename={handleRenameSession}
+              onRename={(session, name) => updateSidebarSession({ ...session, name })}
+              onMove={updateSidebarSession}
               onDuplicate={handleDuplicate}
               onDelete={handleDelete}
-              onAddGroup={handleAddGroup}
-              onDeleteGroup={handleDeleteGroup}
+              onManageGroups={setGroupAction}
               onAddSession={openNewSessionModal}
             />
             <div
@@ -980,11 +983,13 @@ export default function App() {
 
         <SessionManagerPane
           visible={isManagerActive}
+          groups={existingGroups}
+          onManageGroups={setGroupAction}
           sessions={sessions}
           showOnStartup={showOnStartup}
           onToggleShowOnStartup={handleToggleShowOnStartup}
           onConnect={(s) => openSessionTab(s, false)}
-          onAdd={() => openNewSessionModal()}
+          onAdd={openNewSessionModal}
           onEdit={(s) => {
             setEditingSession(s);
             setNewSessionGroup(undefined);
@@ -1044,6 +1049,16 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {groupAction && (
+        <GroupManager
+          initial={groupAction}
+          groups={existingGroups}
+          sessions={sessions}
+          onChange={handleGroupChange}
+          onClose={() => setGroupAction(null)}
+        />
+      )}
 
       {modalOpen && (
         <SessionModal

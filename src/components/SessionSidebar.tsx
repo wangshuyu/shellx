@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -6,55 +6,55 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
-  FolderPlus,
   Pencil,
   Play,
-  Plus,
   Server,
   Trash2,
 } from "lucide-react";
+import { DEFAULT_GROUP, folderLabel, type SessionDrop } from "../sessionFolders";
+import { NewSessionMenu } from "./SessionSubmenu";
+import type { GroupAction } from "./GroupManager";
 import { api } from "../api";
 import type { SessionConfig } from "../types";
 
 interface Props {
   width: number;
   sessions: SessionConfig[];
-  customGroups: string[];
+  groups: string[];
   onConnect: (session: SessionConfig) => void;
   onConnectNewTab: (session: SessionConfig) => void;
   onEdit: (session: SessionConfig) => void;
+  onMove: (session: SessionConfig, target: SessionDrop) => Promise<void>;
   onRename: (session: SessionConfig, newName: string) => Promise<void>;
   onDuplicate: (session: SessionConfig) => void;
   onDelete: (session: SessionConfig) => void;
-  onAddGroup: (name: string) => void;
-  onDeleteGroup: (group: string) => void;
+  onManageGroups: (action: GroupAction) => void;
   onAddSession: (group?: string) => void;
 }
 
 type SidebarMenu =
   | { kind: "session"; x: number; y: number; session: SessionConfig }
-  | { kind: "group"; x: number; y: number; group: string; count: number }
+  | { kind: "group"; x: number; y: number; group: string }
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
   width,
   sessions,
-  customGroups,
+  groups,
   onConnect,
   onConnectNewTab,
   onEdit,
   onRename,
+  onMove,
   onDuplicate,
   onDelete,
-  onAddGroup,
-  onDeleteGroup,
+  onManageGroups,
   onAddSession,
 }: Props) {
   const [keyword, setKeyword] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [menu, setMenu] = useState<SidebarMenu | null>(null);
   const [renaming, setRenaming] = useState<{ session: SessionConfig; value: string } | null>(null);
-  const [creatingGroup, setCreatingGroup] = useState<string | null>(null);
 
   useEffect(() => {
     if (!menu) return;
@@ -70,13 +70,115 @@ export function SessionSidebar({
     };
   }, [menu]);
 
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [drop, setDrop] = useState<SessionDrop | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState("");
+  const cancelDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelDrag.current?.(), []);
+
+  const moveSession = async (session: SessionConfig, target: SessionDrop) => {
+    const { group } = target;
+    setMoving(true);
+    try {
+      await onMove(session, target);
+      setCollapsed((prev) => ({ ...prev, [group]: false }));
+      const q = keyword.trim().toLowerCase();
+      if (q && ![session.name, session.host, folderLabel(group)].some((v) => v.toLowerCase().includes(q))) {
+        setKeyword("");
+      }
+    } catch (error) {
+      setMoveError(`移动失败：${String(error)}`);
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>, session: SessionConfig) => {
+    if (moving || event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
+    const item: HTMLDivElement = event.currentTarget;
+    const tree = item.closest<HTMLElement>(".sidebar-tree")!;
+    const { pointerId, clientX: startX, clientY: startY } = event;
+    const source = session.group.trim() || DEFAULT_GROUP;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    let active = false;
+    let frame = 0;
+    let x = startX;
+    let y = startY;
+
+    const targetAt = (left: number, top: number): SessionDrop | null => {
+      const hit = document.elementFromPoint(left, top);
+      const folder = hit?.closest<HTMLElement>("[data-session-folder]");
+      const group = folder?.dataset.sessionFolder;
+      if (!folder || !tree.contains(folder) || !group) return null;
+      const row = hit?.closest<HTMLElement>("[data-session-id]");
+      const anchorId = row?.dataset.sessionId;
+      if (!row || !anchorId) {
+        return group === source ? null : { group, anchorId: null, after: true };
+      }
+      if (anchorId === session.id) return null;
+      const rect = row.getBoundingClientRect();
+      const after = top >= rect.top + rect.height / 2;
+      return { group, anchorId, after };
+    };
+
+    const update = () => {
+      const rect = tree.getBoundingClientRect();
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+        const speed = y < rect.top + 28 ? -7 : y > rect.bottom - 28 ? 7 : 0;
+        if (speed) tree.scrollTop += speed;
+      }
+      const next = targetAt(x, y);
+      setDrop((prev) =>
+        prev?.group === next?.group && prev?.anchorId === next?.anchorId && prev?.after === next?.after
+          ? prev : next,
+      );
+      frame = requestAnimationFrame(update);
+    };
+
+    const cancel = () => {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      cancelDrag.current = null;
+      if (item.hasPointerCapture(pointerId)) item.releasePointerCapture(pointerId);
+      setDragging(null);
+      setDrop(null);
+    };
+    cancelDrag.current = cancel;
+    item.setPointerCapture(pointerId);
+    item.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== pointerId) return;
+      x = e.clientX;
+      y = e.clientY;
+      if (active || Math.hypot(x - startX, y - startY) < 5) return;
+      active = true;
+      setMenu(null);
+      setMoveError("");
+      setDragging(session.id);
+      frame = requestAnimationFrame(update);
+    }, options);
+    item.addEventListener("pointerup", (e) => {
+      if (e.pointerId !== pointerId) return;
+      const target = active && targetAt(e.clientX, e.clientY);
+      cancel();
+      if (target) void moveSession(session, target);
+    }, options);
+    item.addEventListener("lostpointercapture", cancel, options);
+    item.addEventListener("pointercancel", cancel, options);
+    window.addEventListener("blur", cancel, options);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") cancel();
+    }, options);
+  };
+
   const grouped = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     const map = new Map<string, SessionConfig[]>();
-    for (const rawGroup of customGroups) {
+    for (const rawGroup of groups) {
       const group = rawGroup.trim();
       if (!group) continue;
-      if (q && !group.toLowerCase().includes(q)) continue;
+      if (q && !folderLabel(group).toLowerCase().includes(q)) continue;
       if (!map.has(group)) map.set(group, []);
     }
     for (const s of sessions) {
@@ -84,63 +186,53 @@ export function SessionSidebar({
         q &&
         !s.name.toLowerCase().includes(q) &&
         !s.host.toLowerCase().includes(q) &&
-        !s.group.toLowerCase().includes(q)
+        !folderLabel(s.group).toLowerCase().includes(q)
       ) {
         continue;
       }
-      const group = s.group.trim() || "默认分组";
+      const group = s.group.trim() || DEFAULT_GROUP;
       const list = map.get(group) ?? [];
       list.push(s);
       map.set(group, list);
     }
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
-  }, [sessions, customGroups, keyword]);
+    const entries = Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+    // Append hidden destinations without shifting the row under the pointer.
+    if (dragging && q) {
+      for (const group of groups) {
+        if (!map.has(group)) entries.push([group, []]);
+      }
+    }
+    return entries;
+  }, [sessions, groups, keyword, dragging]);
 
-  const submitNewGroup = () => {
-    if (creatingGroup === null) return;
-    const next = creatingGroup.trim();
-    setCreatingGroup(null);
-    if (!next) return;
-    onAddGroup(next);
-    setCollapsed((prev) => ({ ...prev, [next]: false }));
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) return;
+    el.style.left = Math.max(0, Math.min(menu.x, window.innerWidth - el.offsetWidth)) + "px";
+    el.style.top = Math.max(0, Math.min(menu.y, window.innerHeight - el.offsetHeight)) + "px";
+  }, [menu]);
+
+  const manageFolders = () => {
+    setMenu(null);
+    onManageGroups({ kind: "add" });
   };
 
   const renderNewSubmenu = (targetGroup?: string) => (
-    <div className="ctx-sub">
-      <div className="ctx-item">
-        <span className="ctx-item-label">
-          <Plus size={13} />
-          新建
-        </span>
-        <ChevronRight size={13} style={{ color: "var(--text-muted)" }} />
-      </div>
-      <div className="ctx-submenu">
-        <button
-          className="ctx-item"
-          onClick={() => {
-            setMenu(null);
-            setCreatingGroup("");
-          }}
-        >
-          <FolderPlus size={13} />
-          文件夹
-        </button>
-        <button
-          className="ctx-item"
-          onClick={() => {
-            setMenu(null);
-            onAddSession(targetGroup);
-          }}
-        >
-          <Server size={13} />
-          新会话
-        </button>
-      </div>
-    </div>
+    <NewSessionMenu
+      onFolder={() => {
+        setMenu(null);
+        onManageGroups({ kind: "create" });
+      }}
+      onSession={() => {
+        setMenu(null);
+        onAddSession(targetGroup);
+      }}
+    />
   );
 
   const toggleGroup = (group: string) => {
-    setCollapsed((prev) => ({ ...prev, [group]: !prev[group] }));
+    setCollapsed((prev) => ({ ...prev, [group]: prev[group] !== true }));
   };
 
   return (
@@ -149,12 +241,17 @@ export function SessionSidebar({
         <input
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
-          placeholder="搜索名称 / IP / 分组..."
+          placeholder="搜索名称 / IP / 文件夹..."
         />
       </div>
 
+      {moveError && (
+        <button className="sftp-error" role="alert" onClick={() => setMoveError("")}>
+          {moveError} ×
+        </button>
+      )}
       <div
-        className="sidebar-tree"
+        className={dragging ? "sidebar-tree dragging" : "sidebar-tree"}
         onContextMenu={(e) => {
           e.preventDefault();
           setMenu({ kind: "blank", x: e.clientX, y: e.clientY });
@@ -162,25 +259,30 @@ export function SessionSidebar({
       >
         {grouped.length === 0 ? (
           <div style={{ padding: "20px 10px", textAlign: "center", color: "var(--text-muted)" }}>
-            {sessions.length === 0 ? "暂无会话，右键可新增目录或点击「新建」" : "无匹配结果"}
+            {sessions.length === 0 ? "暂无会话，右键选择「新建 → 新对话」" : "无匹配结果"}
           </div>
         ) : (
           grouped.map(([group, items]) => {
-            const isCollapsed = !!collapsed[group];
+            const isCollapsed = collapsed[group] === true;
             return (
-              <div key={group} style={{ marginBottom: 4 }}>
+              <div
+                key={group}
+                data-session-folder={group}
+                className={drop?.group === group && !drop.anchorId ? "folder-drop-target" : undefined}
+                style={{ marginBottom: 4 }}
+              >
                 <div
                   className="group-header"
                   onClick={() => toggleGroup(group)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    setMenu({ kind: "group", x: e.clientX, y: e.clientY, group, count: items.length });
+                    setMenu({ kind: "group", x: e.clientX, y: e.clientY, group });
                   }}
                 >
                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                   <Folder size={14} />
-                  <span>{group}</span>
+                  <span>{folderLabel(group)}</span>
                   <span className="group-count">{items.length}</span>
                 </div>
 
@@ -188,14 +290,17 @@ export function SessionSidebar({
                   items.map((item) => (
                     <div
                       key={item.id}
-                      className="session-item"
+                      className={dragging === item.id ? "session-item drag-source" : "session-item"}
+                      data-session-id={item.id}
+                      data-insert={drop?.anchorId === item.id ? (drop.after ? "after" : "before") : undefined}
+                      onPointerDown={(event) => startDrag(event, item)}
                       onDoubleClick={() => onConnect(item)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         setMenu({ kind: "session", x: e.clientX, y: e.clientY, session: item });
                       }}
-                      title={`双击连接 ${item.username}@${item.host}:${item.port}，右键管理`}
+                      title={`双击连接 ${item.username}@${item.host}:${item.port}，拖拽排序或移动到其他文件夹，右键管理`}
                     >
                       <Server
                         size={14}
@@ -234,7 +339,7 @@ export function SessionSidebar({
       {menu && (
         <div
           className="ctx-menu"
-          style={{ left: menu.x, top: menu.y }}
+          ref={menuRef}
           onClick={(e) => e.stopPropagation()}
         >
           {menu.kind === "session" && (
@@ -263,7 +368,7 @@ export function SessionSidebar({
                 新窗口打开
               </button>
               <div className="ctx-sep" />
-              {renderNewSubmenu(menu.session.group.trim() || "默认分组")}
+              {renderNewSubmenu(menu.session.group.trim() || DEFAULT_GROUP)}
               <div className="ctx-sep" />
               <button
                 className="ctx-item"
@@ -305,6 +410,9 @@ export function SessionSidebar({
           {menu.kind === "group" && renderNewSubmenu(menu.group)}
 
           {menu.kind === "blank" && renderNewSubmenu()}
+          <button className="ctx-item" onClick={manageFolders}>
+            <Folder size={13} /> 文件夹管理
+          </button>
 
           <div className="ctx-sep" />
           <button
@@ -335,55 +443,29 @@ export function SessionSidebar({
             </>
           )}
 
-          {menu.kind === "group" && menu.count === 0 && (
+          {menu.kind === "group" && menu.group !== DEFAULT_GROUP && (
             <>
               <div className="ctx-sep" />
               <button
-                className="ctx-item danger"
+                className="ctx-item"
                 onClick={() => {
-                  const group = menu.group;
                   setMenu(null);
-                  onDeleteGroup(group);
+                  onManageGroups({ kind: "rename", group: menu.group });
                 }}
               >
-                <Trash2 size={13} />
-                删除空目录
+                <Pencil size={13} /> 重命名文件夹
+              </button>
+              <button
+                className="ctx-item danger"
+                onClick={() => {
+                  setMenu(null);
+                  onManageGroups({ kind: "delete", group: menu.group });
+                }}
+              >
+                <Trash2 size={13} /> 删除文件夹
               </button>
             </>
           )}
-        </div>
-      )}
-
-      {creatingGroup !== null && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ width: 400 }}>
-            <div className="modal-header">
-              <span>新增目录</span>
-            </div>
-            <div className="modal-body">
-              <input
-                value={creatingGroup}
-                onChange={(e) => setCreatingGroup(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setCreatingGroup(null);
-                  } else if (e.key === "Enter") {
-                    submitNewGroup();
-                  }
-                }}
-                placeholder="请输入目录名称"
-                autoFocus
-              />
-            </div>
-            <div className="modal-footer">
-              <button className="btn" onClick={() => setCreatingGroup(null)}>
-                取消
-              </button>
-              <button className="btn btn-primary" onClick={submitNewGroup}>
-                确定
-              </button>
-            </div>
-          </div>
         </div>
       )}
 

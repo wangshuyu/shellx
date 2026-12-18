@@ -77,6 +77,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             store::list_sessions,
             store::upsert_session,
+            store::change_group,
+            store::move_session,
             store::delete_session,
             store::master_password_status,
             store::unlock_master_password,

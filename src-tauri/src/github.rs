@@ -193,6 +193,10 @@ async fn curl_json(
         .rsplit_once('\n')
         .unwrap_or((raw.as_ref(), "0"));
     let status_code = code_part.trim().parse::<u16>().unwrap_or(0);
+    if status_code == 401 && token.is_some() && url.starts_with("https://api.github.com/gists") {
+        crate::logger::log_error("GITHUB", "GitHub 认证失败 (401)，需要重新登录");
+        return Err("GITHUB_AUTH_REQUIRED: GitHub 授权已失效 (401)，请重新登录".into());
+    }
     let json = serde_json::from_str(body_part.trim())
         .unwrap_or_else(|_| serde_json::json!({ "message": body_part.trim() }));
 

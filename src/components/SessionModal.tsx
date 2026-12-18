@@ -1,3 +1,4 @@
+import { DEFAULT_GROUP, folderLabel } from "../sessionFolders";
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { X } from "lucide-react";
@@ -13,7 +14,7 @@ interface Props {
 
 export function SessionModal({ initial, defaultGroup, existingGroups, onClose, onSave }: Props) {
   const [name, setName] = useState(initial?.name ?? "");
-  const [group, setGroup] = useState(initial?.group ?? defaultGroup ?? "默认分组");
+  const [group, setGroup] = useState(initial?.group.trim() || defaultGroup?.trim() || DEFAULT_GROUP);
   const [protocol, setProtocol] = useState<"ssh" | "ftp">(initial?.protocol ?? "ssh");
   const [defaultMode, setDefaultMode] = useState<"shell" | "sftp">(initial?.defaultMode ?? "shell");
   const [host, setHost] = useState(initial?.host ?? "");
@@ -70,7 +71,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
       const payload: SessionConfig = {
         id: initial?.id ?? "",
         name: name.trim() || `${username.trim()}@${host.trim()}`,
-        group: group.trim() || "默认分组",
+        group: group.trim() || DEFAULT_GROUP,
         protocol,
         defaultMode: protocol === "ftp" ? "sftp" : defaultMode,
         host: host.trim(),
@@ -95,7 +96,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
     <div className="modal-backdrop">
       <div className="modal">
         <div className="modal-header">
-          <span>{initial?.id ? "会话属性" : "新建 SSH / FTP 会话"}</span>
+          <span>{initial?.id ? "会话属性" : "新对话（SSH / FTP）"}</span>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -114,19 +115,17 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
                 autoFocus
               />
             </div>
-            <div className="form-field">
-              <label>分组</label>
-              <input
-                list="shellx-groups"
+            <div className="form-field" style={{ minWidth: 0 }}>
+              <label htmlFor="session-group">文件夹</label>
+              <select
+                id="session-group"
                 value={group}
                 onChange={(e) => setGroup(e.target.value)}
-                placeholder="默认分组"
-              />
-              <datalist id="shellx-groups">
+              >
                 {existingGroups.map((g) => (
-                  <option key={g} value={g} />
+                  <option key={g} value={g}>{folderLabel(g)}</option>
                 ))}
-              </datalist>
+              </select>
             </div>
           </div>
 
