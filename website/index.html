@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="ShellX 是一款轻量开源的 Windows 桌面客户端，集成 SSH 终端、SFTP 与 FTP 双栏文件管理、会话分组与加密备份。">
+<title>ShellX — SSH 终端与文件管理</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%232fdfff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312b3eb%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2224%22%20fill%3D%22%23131c29%22%2F%3E%3Cpath%20d%3D%22M19%2028L45%2050%2019%2072%22%20fill%3D%22none%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M53%2072H82%22%20stroke%3D%22white%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E">
+  
+<style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:30px}
+body{font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#101b34}
+label,a{font:inherit;color:inherit;cursor:pointer;border:0;background:none;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:0;transition:.18s}
+a:hover{color:#1666ee}
+svg,img{width:19px;height:19px;flex-shrink:0}
+.wrap{width:min(1140px,90%);margin:auto}
+header{background:#ffffffed;border-bottom:1px solid #e4eaf6}
+header .wrap,footer{display:flex;align-items:center;justify-content:space-between;height:76px}
+.brand{font:bold 25px Arial;letter-spacing:-1px;gap:10px}
+.brand img{width:36px;height:36px}
+nav{display:flex;gap:42px;font-size:15px;color:#45516a}
+nav a:first-child{color:#1462ed}
+.source,.secondary{border:1px solid #d8dfeb;background:white;border-radius:9px;font-weight:600}
+.source{padding:7px 15px;font-size:15px}
+.source svg:last-child{width:15px}
+.hero{position:relative;isolation:isolate;text-align:center;overflow:hidden;background:radial-gradient(ellipse at 50% 5%,white 5%,transparent 52%),linear-gradient(#f6faff,#dfedff 58%,white 92%)}
+.hero:before,.waves{position:absolute;inset:0;width:100%;height:680px;z-index:-1;pointer-events:none}
+.hero:before{content:"";background-image:linear-gradient(#5a8cc210 1px,transparent 1px),linear-gradient(90deg,#5a8cc210 1px,transparent 1px);background-size:52px 52px;mask-image:linear-gradient(black,transparent)}
+.intro{padding:clamp(52px,5.2vw,84px) 16px 56px}
+.badge{border:1px solid #cddffe;background:#eff6ff;border-radius:30px;color:#245fca;padding:5px 12px 5px 14px;font-size:13px;font-weight:500}
+i{display:inline-block;width:7px;height:7px;background:#3cdb99;border-radius:50%;flex-shrink:0}
+.badge i{box-shadow:0 0 0 3px #d6f4e9;background:#20c17b}
+.badge span{height:12px;border-left:1px solid #bbd2f5}
+.badge svg{width:14px}
+h1{font-size:clamp(42px,5.05vw,80px);line-height:1.2;letter-spacing:-.048em;margin:25px auto 21px;font-weight:800}
+h1 strong{background:linear-gradient(110deg,#1556ef,#158aff 70%,#05b6e7);background-clip:text;color:transparent}
+p{color:#53617a;margin:0;line-height:1.85}
+.intro p{font-size:clamp(17px,1.33vw,21px)}
+.actions,.switch{display:flex;justify-content:center;gap:16px;margin-top:32px}
+.primary,.secondary{height:52px;padding:0 26px;border-radius:10px;font-weight:600}
+.primary{color:white;background:linear-gradient(115deg,#2376ff,#1756ee);box-shadow:0 6px 18px #145aef35}
+.primary:hover{color:white;filter:brightness(1.09);transform:translateY(-2px)}
+.secondary{box-shadow:0 3px 8px #334a7410}
+.secondary svg{width:16px;stroke-width:2.3}
+#demo{width:min(1060px,88%);margin:auto;background:#ffffffb0;padding:7px;border:1px solid white;border-radius:21px;box-shadow:0 24px 65px #23499130,0 0 0 1px #b8cae059;text-align:left}
+.window{background:#0d1422;color:#c3cfe3;border-radius:14px;overflow:hidden;font-size:14px}
+.window svg,.window img{width:16px;height:16px}
+.window label:hover{background:#293752}
+.titlebar,.workspace,.tabs,.status,.content,aside div,.files div,.files strong{display:flex;align-items:center;gap:10px}
+.titlebar{height:43px;background:#1b2537;color:#eef4ff;padding:0 18px;gap:20px;font-weight:600}
+.titlebar img{width:23px;height:23px;margin-right:-12px}
+.titlebar span,.tabs span,.status span{flex:1}
+.titlebar svg{width:14px}
+.workspace,.content{align-items:stretch;gap:0}
+.rail,aside,.tabs,.status{background:#141e30}
+.rail{width:53px;display:flex;align-items:center;gap:23px;padding:17px 0;color:#96a7c1;background:#10192a}
+.rail, .pane{flex-direction:column}
+.rail svg{width:20px;height:20px}
+.rail label{color:#5caaff}
+.rail>svg:last-child{margin-top:auto}
+aside{width:21%;padding:15px 9px;border-inline:1px solid #273248}
+aside b{display:block;margin:0 9px 13px}
+aside div,aside label{justify-content:flex-start;width:100%;height:36px;padding:0 7px;gap:7px;border-radius:6px}
+aside label:has(i){padding-left:28px}
+aside i{margin-left:auto}
+.workspace:has(#web:checked) aside [for=web],.workspace:has(#db:checked) aside [for=db],.workspace:has(#dev:checked) aside [for=dev],.tabs label:has([name=mode]:checked){background:#203b66;color:#80baff}
+.pane{display:flex;flex:1;min-width:0}
+.tabs{height:44px;padding-right:10px;gap:3px}
+.tabs label{height:100%;padding:0 15px;font-size:13px}
+.tabs :has([name=host]:checked){border-top:2px solid #438cff;background:#0d1422;color:white}
+.tabs label:has([name=mode]){padding:7px;height:auto;border-radius:5px}
+.content{flex:1;min-height:356px}
+.terminal{padding:24px 4%;font:15px/1.55 Consolas,monospace;color:#dbe5f6;flex:1}
+.terminal em{font-style:normal;color:#5ee4ae}
+.terminal b{color:#61b5ff}
+.report{display:flex;align-items:center;gap:7%;margin:14px 0 22px}
+.report svg{width:29%;max-width:167px;height:auto}
+.colors{display:flex;margin-top:12px}
+.colors span{width:23px;height:15px}
+.cursor{display:inline-block;background:#d8e7ff;width:8px;height:16px;vertical-align:middle}
+.status{font-size:12px;padding:6px 14px;border-top:1px solid #253451}
+.files{flex:1;border-left:1px solid #29364a}
+.files div,.files strong{padding:10px 12px;border-bottom:1px solid #222e42}
+.workspace:has(#split:checked) .content .report svg{display:none}
+.workspace:has(#split:checked) .content .terminal{font-size:13px;padding:20px}
+.switch{gap:5px}
+.switch label{padding:9px 17px;border-radius:8px;color:#586581;font-size:15px}
+.hero:has(#shell:checked) .switch [for=shell],.hero:has(#files:checked) .switch [for=files],.hero:has(#split:checked) .switch [for=split],.switch label:hover{color:#165fe7;background:#ebf3ff}
+#features,#scenarios{text-align:center;padding:90px 0}
+h2{font-size:36px;margin:0 0 35px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:left}
+article{padding:30px;border:1px solid #e2eaf6;border-radius:16px;background:linear-gradient(#f7faff,white)}
+article svg{color:#246fff;width:28px;height:28px}
+h3{margin:12px 0 8px;font-size:20px}
+#scenarios{background:#eef5ff;padding:65px 6%}
+#scenarios h2{margin-bottom:12px}
+
+footer{gap:24px;color:#4a5b74;font-size:14px}
+footer .brand{margin-right:auto;font-size:20px}
+footer img{max-width:28px;max-height:28px}
+@media(max-width:960px){
+ aside{width:190px}
+ .rail,.tabs label:nth-child(3):not(:has([name=host]:checked)){display:none}
+ .workspace:has(#split:checked) .content .terminal+.files{display:none}
+ .grid{grid-template-columns:1fr 1fr}
+ nav{gap:20px}
+ #demo{width:94%}
+}
+@media(max-width:760px){
+ header .wrap{height:64px}
+ .brand{font-size:22px}
+ .brand img{width:31px;height:31px}
+ nav,aside,.tabs label:not(:has([name=host]:checked),:has([name=mode])){display:none}
+ .intro{padding:42px 8px 38px}
+ h1{font-size:clamp(33px,8.8vw,48px);margin:20px 0 16px}
+ h1 strong{display:block;font-size:1.24em;margin-top:5px}
+ .intro p{font-size:clamp(12px,3.5vw,16px)}
+ .actions{gap:10px;margin-top:23px}
+ .actions a{height:46px;font-size:14px;padding:0 15px}
+ .waves{top:100px;height:480px}
+ #demo{padding:4px;border-radius:15px}
+ .window{font-size:12px;border-radius:11px}
+ .titlebar,.tabs{height:36px}
+ .terminal,.workspace:has(#split:checked) .content .terminal{font-size:clamp(10px,2.7vw,14px);padding:16px 10px}
+ .report{gap:4%}
+ .colors span{width:15px;height:12px}
+ .content{min-height:270px;flex-wrap:wrap}
+ .workspace:has(#split:checked) .content .terminal{flex-basis:100%}
+ .files div,.files strong{padding:8px;gap:6px}
+ .status{font-size:10px}
+ .switch label{font-size:13px;padding:8px;gap:5px}
+ .grid{grid-template-columns:1fr}
+ #features{padding:60px 0}
+ h2{font-size:28px}
+ footer{gap:12px;font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+input{position:absolute;opacity:0;width:1px;height:1px}
+label:has(:focus-visible){outline:2px solid #65acff}
+.workspace:has(#hide:checked) aside,aside:has(#fold:checked) :is([for=web],[for=db]),.workspace:has(#shell:checked) .files,.workspace:has(#files:checked) .terminal,.output{display:none}
+aside:has(#fold:checked) label:first-of-type svg:first-of-type{transform:rotate(-90deg)}
+.workspace:has(#web:checked) .web,.workspace:has(#db:checked) .db,.workspace:has(#dev:checked) .dev{display:block}
+</style>
+</head>
+<body style="margin:0">
+<div id="home">
+<header>
+<div class="wrap">
+<a class="brand" href="#home"><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%232fdfff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312b3eb%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2224%22%20fill%3D%22%23131c29%22%2F%3E%3Cpath%20d%3D%22M19%2028L45%2050%2019%2072%22%20fill%3D%22none%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M53%2072H82%22%20stroke%3D%22white%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E" alt="">ShellX</a>
+<nav>
+<a href="#home">首页</a>
+<a href="#features">功能特性</a>
+<a href="#demo">界面预览</a>
+<a href="#scenarios">适用场景</a></nav>
+<a class="source" href="https://gitee.com/wangshuyu/shellx" target="_blank" rel="noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#c71d23"></circle>
+<path fill="white" d="M18 5H9Q5 5 5 9V15Q5 19 9 19H16Q19 19 19 16V11H11V14H16V15Q16 16 15 16H9Q8 16 8 15V9Q8 8 9 8H18Z"></path></svg>Gitee<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M7 7h10v10"></path>
+<path d="M7 17 17 7"></path></svg></a></div></header>
+<main>
+<div class="hero"><svg class="waves" viewBox="0 0 1440 630" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="wave"><stop stop-color="#479aff"></stop><stop offset=".53" stop-color="#77e5ff"></stop><stop offset="1" stop-color="#408aff"></stop></linearGradient></defs>
+<path d="M-10 208 C250 230, 260 620, 700 490 S1150 140, 1450 210" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 215 C250 232, 260 612, 700 490 S1150 152, 1450 214" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 222 C250 234, 260 604, 700 490 S1150 164, 1450 218" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 229 C250 236, 260 596, 700 490 S1150 176, 1450 222" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 236 C250 238, 260 588, 700 490 S1150 188, 1450 226" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 243 C250 240, 260 580, 700 490 S1150 200, 1450 230" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 250 C250 242, 260 572, 700 490 S1150 212, 1450 234" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 257 C250 244, 260 564, 700 490 S1150 224, 1450 238" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 264 C250 246, 260 556, 700 490 S1150 236, 1450 242" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 271 C250 248, 260 548, 700 490 S1150 248, 1450 246" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 278 C250 250, 260 540, 700 490 S1150 260, 1450 250" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 285 C250 252, 260 532, 700 490 S1150 272, 1450 254" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 292 C250 254, 260 524, 700 490 S1150 284, 1450 258" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 299 C250 256, 260 516, 700 490 S1150 296, 1450 262" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 306 C250 258, 260 508, 700 490 S1150 308, 1450 266" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 313 C250 260, 260 500, 700 490 S1150 320, 1450 270" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 320 C250 262, 260 492, 700 490 S1150 332, 1450 274" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 327 C250 264, 260 484, 700 490 S1150 344, 1450 278" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 334 C250 266, 260 476, 700 490 S1150 356, 1450 282" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 341 C250 268, 260 468, 700 490 S1150 368, 1450 286" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 348 C250 270, 260 460, 700 490 S1150 380, 1450 290" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 355 C250 272, 260 452, 700 490 S1150 392, 1450 294" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 362 C250 274, 260 444, 700 490 S1150 404, 1450 298" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 369 C250 276, 260 436, 700 490 S1150 416, 1450 302" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 376 C250 278, 260 428, 700 490 S1150 428, 1450 306" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 383 C250 280, 260 420, 700 490 S1150 440, 1450 310" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 390 C250 282, 260 412, 700 490 S1150 452, 1450 314" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 397 C250 284, 260 404, 700 490 S1150 464, 1450 318" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 404 C250 286, 260 396, 700 490 S1150 476, 1450 322" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 411 C250 288, 260 388, 700 490 S1150 488, 1450 326" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 418 C250 290, 260 380, 700 490 S1150 500, 1450 330" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 425 C250 292, 260 372, 700 490 S1150 512, 1450 334" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 432 C250 294, 260 364, 700 490 S1150 524, 1450 338" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 439 C250 296, 260 356, 700 490 S1150 536, 1450 342" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 446 C250 298, 260 348, 700 490 S1150 548, 1450 346" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path>
+<path d="M-10 453 C250 300, 260 340, 700 490 S1150 560, 1450 350" stroke="url(#wave)" stroke-width=".9" opacity=".34" fill="none"></path></svg>
+<div class="intro">
+<a class="badge" href="https://gitee.com/wangshuyu/shellx/commits/master"><i></i>ShellX v0.1.0<span></span>轻量开源<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m9 18 6-6-6-6"></path></svg></a>
+<h1>终端与文件管理，<strong>合二为一</strong></h1>
+<p>ShellX 是一款轻量的 SSH、SFTP 和 FTP 桌面客户端。<br>在一个窗口中连接服务器、执行命令、传输文件。</p>
+<div class="actions">
+<a class="primary" href="#features">探索功能</a>
+<a class="secondary" href="#demo"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>查看演示</a></div></div>
+<section id="demo" aria-label="ShellX 交互演示">
+<div class="window">
+<div class="titlebar"><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%232fdfff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312b3eb%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2224%22%20fill%3D%22%23131c29%22%2F%3E%3Cpath%20d%3D%22M19%2028L45%2050%2019%2072%22%20fill%3D%22none%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M53%2072H82%22%20stroke%3D%22white%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E" alt="">ShellX<span></span><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M5 12h14"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M18 6 6 18"></path>
+<path d="m6 6 12 12"></path></svg></div>
+<div class="workspace">
+<div class="rail">
+<label for="hide"><input name="toggle" id="hide" type="checkbox" aria-label="切换会话列表"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect>
+<path d="M9 3v18"></path></svg></label><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect><rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect><line x1="6" x2="6.01" y1="6" y2="6"></line><line x1="6" x2="6.01" y1="18" y2="18"></line></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg></div>
+<aside><b>会话管理</b>
+<label for="fold"><input name="toggle" id="fold" type="checkbox" aria-label="生产环境"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 9 6 6 6-6"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#efbc62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>生产环境</label>
+<label for="web"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>Web Server<i></i></label>
+<label for="db"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>Database<i></i></label>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 9 6 6 6-6"></path></svg><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#efbc62" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>开发环境</div>
+<label for="dev"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>Dev Server<i></i></label></aside>
+<div class="pane">
+<div class="tabs">
+<label for="web"><input name="host" id="web" type="radio" checked="" aria-label="Web Server"><i></i>Web Server</label>
+<label for="db"><input name="host" id="db" type="radio" aria-label="Database"><i></i>Database</label>
+<label for="dev"><input name="host" id="dev" type="radio" aria-label="Dev Server"><i></i>Dev Server</label><span></span>
+<label for="shell" title="SSH 终端"><input name="mode" id="shell" type="radio" checked="" aria-label="SSH 终端"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M12 19h8"></path>
+<path d="m4 17 6-6-6-6"></path></svg></label>
+<label for="files" title="文件管理"><input name="mode" id="files" type="radio" aria-label="文件管理"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg></label>
+<label for="split" title="分屏"><input name="mode" id="split" type="radio" aria-label="分屏"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect>
+<path d="M12 3v18"></path></svg></label></div>
+<div class="content">
+<div class="terminal">
+<div class="output web">
+<div><em>root@web-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><svg viewBox="0 0 160 130" aria-hidden="true"><defs><linearGradient id="blue" x2="1" y2="1"><stop stop-color="#41f4ed"></stop><stop offset="1" stop-color="#4281ff"></stop></linearGradient><pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse"><rect width="5" height="5" fill="#0d1422"></rect><rect width="4" height="4" fill="white"></rect></pattern><mask id="mesh"><rect width="160" height="130" fill="url(#dots)"></rect></mask></defs>
+<path d="M10 5H40L100 65 40 125H10L70 65Z M80 105H155V125H80Z" fill="url(#blue)" mask="url(#mesh)" id="mark"></path></svg>
+<div><b>root</b>@<b>web-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 12 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 2.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@web-01</em>:<b>~</b> $ <span class="cursor"></span></div>
+<div class="output db">
+<div><em>root@db-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><svg viewBox="0 0 160 130" aria-hidden="true"><use href="#mark"></use></svg>
+<div><b>root</b>@<b>db-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 13 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 3.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@db-01</em>:<b>~</b> $ <span class="cursor"></span></div>
+<div class="output dev">
+<div><em>root@dev-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><svg viewBox="0 0 160 130" aria-hidden="true"><use href="#mark"></use></svg>
+<div><b>root</b>@<b>dev-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 14 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 4.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@dev-01</em>:<b>~</b> $ <span class="cursor"></span></div></div>
+<div class="files"><strong><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" x2="2" y1="12" y2="12"></line>
+<path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" x2="6.01" y1="16" y2="16"></line><line x1="10" x2="10.01" y1="16" y2="16"></line></svg>本地  D:/project</strong>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#eeb75b" stroke="#eeb75b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>assets</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#eeb75b" stroke="#eeb75b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>src</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>index.html</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>package.json</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>README.md</div></div>
+<div class="files"><strong><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle>
+<path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+<path d="M2 12h20"></path></svg>远程  /var/www</strong>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#eeb75b" stroke="#eeb75b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>assets</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#eeb75b" stroke="#eeb75b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>src</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>index.html</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>package.json</div>
+<div><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path>
+<path d="M14 2v4a2 2 0 0 0 2 2h4"></path>
+<path d="M10 9H8"></path>
+<path d="M16 13H8"></path>
+<path d="M16 17H8"></path></svg>README.md</div></div></div>
+<div class="status"><i></i>已连接 · SSH<span></span>UTF-8　 xterm-256color</div></div></div></div></section>
+<div class="switch">
+<label for="shell"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M12 19h8"></path>
+<path d="m4 17 6-6-6-6"></path></svg>SSH 终端</label>
+<label for="files"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>文件管理</label>
+<label for="split"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect>
+<path d="M12 3v18"></path></svg>分屏</label></div></div>
+<section class="wrap" id="features">
+<h2>功能特性</h2>
+<div class="grid">
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M12 19h8"></path>
+<path d="m4 17 6-6-6-6"></path></svg><h3>SSH 终端</h3>
+<p>支持密码和私钥登录。连接中断时可一键重连，终端保留 5,000 行回滚记录。</p></article>
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg><h3>双栏文件管理</h3>
+<p>左右对照本地和远程目录，拖放传输文件，支持 SFTP 和 FTP。</p></article>
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect>
+<path d="M12 3v18"></path></svg><h3>分屏工作区</h3>
+<p>在同一 SSH 会话中并排查看终端与文件，用 Alt + 1 / 2 / 3 切换视图。</p></article>
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path>
+<path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path>
+<path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg><h3>多标签与会话分组</h3>
+<p>按项目或环境整理主机，为每个会话指定默认视图和起始目录。</p></article>
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"></circle><rect x="3" y="10" width="18" height="12" rx="2"></rect>
+<path d="M7 10V7a5 5 0 0 1 10 0v3"></path></svg><h3>主密码保护</h3>
+<p>启用主密码后，ShellX 使用 AES-256-GCM 加密保存的会话密码和私钥口令。</p></article>
+<article><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg><h3>GitHub 云备份</h3>
+<p>将会话和分组备份到私密 Gist，换机时可恢复。启用主密码后，备份中的凭据也会加密。</p></article></div></section>
+<section id="scenarios">
+<h2>适用场景</h2>
+<p>部署网站时，在分屏视图中上传文件，同时查看服务日志。<br>维护多台服务器时，按环境分组，在标签页之间切换。</p>
+</section></main>
+<footer class="wrap">
+<a class="brand" href="#home"><img src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20100%20100%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20stop-color%3D%22%232fdfff%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2312b3eb%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22100%22%20height%3D%22100%22%20rx%3D%2224%22%20fill%3D%22%23131c29%22%2F%3E%3Cpath%20d%3D%22M19%2028L45%2050%2019%2072%22%20fill%3D%22none%22%20stroke%3D%22url(%23g)%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M53%2072H82%22%20stroke%3D%22white%22%20stroke-width%3D%2211%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E" alt="">ShellX</a>
+<a href="https://gitee.com/wangshuyu/shellx/blob/master/README.zh-CN.md">项目文档 ↗</a>
+<a href="https://gitee.com/wangshuyu/shellx/issues">问题反馈 ↗</a></footer></div></body></html>
