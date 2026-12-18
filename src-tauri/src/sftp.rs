@@ -114,7 +114,7 @@ async fn get_connection(state: &State<'_, AppState>, tab_id: &str) -> Result<Arc
 async fn open_sftp_on_handle(
     handle: &russh::client::Handle<crate::ssh::SshHandler>,
 ) -> Result<SftpSession, String> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(6), async {
         let channel = handle
             .channel_open_session()
             .await
@@ -185,6 +185,10 @@ async fn reset_and_reopen_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSessio
     get_or_open_sftp(conn).await
 }
 
+pub async fn warmup_sftp(conn: Arc<ActiveConnection>) {
+    let _ = get_or_open_sftp(&conn).await;
+}
+
 fn is_session_closed_err(err: &str) -> bool {
     let lower = err.to_lowercase();
     lower.contains("closed")
@@ -222,20 +226,35 @@ fn sort_entries(entries: &mut [FileEntry]) {
     });
 }
 
+fn is_clean_abs_path(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.contains("//")
+        && !p.split('/').any(|seg| seg == "." || seg == "..")
+}
+
 async fn list_with_sftp(sftp: &SftpSession, path: &str) -> Result<DirListing, String> {
-    let target_path = if path.trim().is_empty() {
-        sftp.canonicalize(".")
+    let trimmed = path.trim();
+    let target_path = if trimmed.is_empty() {
+        tokio::time::timeout(Duration::from_secs(8), sftp.canonicalize("."))
             .await
+            .map_err(|_| "定位远程主目录超时 (timeout)".to_string())?
             .unwrap_or_else(|_| "/".to_string())
+    } else if is_clean_abs_path(trimmed) {
+        if trimmed.len() > 1 {
+            trimmed.trim_end_matches('/').to_string()
+        } else {
+            "/".to_string()
+        }
     } else {
-        sftp.canonicalize(path.trim())
+        tokio::time::timeout(Duration::from_secs(8), sftp.canonicalize(trimmed))
             .await
-            .unwrap_or_else(|_| path.trim().to_string())
+            .map_err(|_| format!("解析远程路径超时 ({trimmed}): timeout"))?
+            .unwrap_or_else(|_| trimmed.to_string())
     };
 
-    let dir = sftp
-        .read_dir(&target_path)
+    let dir = tokio::time::timeout(Duration::from_secs(12), sftp.read_dir(&target_path))
         .await
+        .map_err(|_| format!("读取远程目录超时 ({target_path}): timeout"))?
         .map_err(|e| format!("读取远程目录失败 ({target_path}): {e}"))?;
 
     let mut entries = Vec::new();

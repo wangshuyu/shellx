@@ -22,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { AppSettings, ConnStatus, FileEntry, SessionConfig, TransferProgress } from "../types";
+import type { AppSettings, ConnStatus, DirListing, FileEntry, SessionConfig, TransferProgress } from "../types";
 
 interface Props {
   tabId: string;
@@ -107,6 +107,15 @@ function joinRemote(base: string, name: string): string {
 
 function isHiddenEntry(name: string): boolean {
   return name.startsWith(".") && name !== "." && name !== "..";
+}
+
+function matchesExcludePattern(name: string, patterns: string[]): boolean {
+  if (patterns.length === 0) return false;
+  const target = name.toLowerCase();
+  return patterns.some((pat) => {
+    const escaped = pat.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`).test(target);
+  });
 }
 
 function normalizeLocalKey(path: string): string {
@@ -227,13 +236,18 @@ export function SftpPane({
     label: string;
   } | null>(null);
   const deleteCancelRef = useRef(false);
-  const [syncBrowse, setSyncBrowse] = useState(false);
+  // Each successful descent records both paths, even when their roots have different names.
+  const [syncParents, setSyncParents] = useState<[string, string][] | null>(null);
+  const syncBrowse = syncParents !== null;
+  const syncing = useRef(false);
+  const syncRevision = useRef(0);
   const [showHidden, setShowHidden] = useState<boolean>(true);
   const [localHiddenMap, setLocalHiddenMap] = useState<Record<string, string>>({});
   const [showManualHidden, setShowManualHidden] = useState(false);
   const [hiddenManagerOpen, setHiddenManagerOpen] = useState(false);
   const [transferConcurrency, setTransferConcurrency] = useState<number>(3);
   const [excludeRulesText, setExcludeRulesText] = useState<string>("");
+  const [globalExcludeRulesText, setGlobalExcludeRulesText] = useState<string>("");
 
   useEffect(() => {
     const applySettings = (cfg: AppSettings) => {
@@ -243,6 +257,7 @@ export function SftpPane({
       setLocalHiddenMap(normalizeHiddenMap(cfg.localHiddenPaths));
       setTransferConcurrency(cfg.transferConcurrency);
       setExcludeRulesText(cfg.transferExcludeRules);
+      setGlobalExcludeRulesText(cfg.globalExcludeRules);
     };
 
     api.getAppSettings().then(applySettings).catch(() => {});
@@ -265,6 +280,15 @@ export function SftpPane({
         .map((s) => s.trim())
         .filter(Boolean),
     [excludeRulesText],
+  );
+
+  const globalExcludePatterns = useMemo(
+    () =>
+      globalExcludeRulesText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [globalExcludeRulesText],
   );
 
   const hiddenEntriesList = useMemo(
@@ -311,27 +335,25 @@ export function SftpPane({
 
   const sortedLocal = useMemo(() => {
     const list = localEntries.filter((e) => {
-      if (leftKind === "local") {
-        const manualHidden = normalizeLocalKey(e.path) in localHiddenMap;
-        if (manualHidden && !showManualHidden) return false;
-      }
+      const manualHidden = leftKind === "local" && normalizeLocalKey(e.path) in localHiddenMap;
+      const ruleHidden = matchesExcludePattern(e.name, globalExcludePatterns);
+      if ((manualHidden || ruleHidden) && !showManualHidden) return false;
       if (isHiddenEntry(e.name) && !showHidden) return false;
       return true;
     });
     return sortEntries(list, localSort);
-  }, [localEntries, localSort, leftKind, showHidden, showManualHidden, localHiddenMap]);
+  }, [localEntries, localSort, leftKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
 
   const sortedRemote = useMemo(() => {
     const list = remoteEntries.filter((e) => {
-      if (rightKind === "local") {
-        const manualHidden = normalizeLocalKey(e.path) in localHiddenMap;
-        if (manualHidden && !showManualHidden) return false;
-      }
+      const manualHidden = rightKind === "local" && normalizeLocalKey(e.path) in localHiddenMap;
+      const ruleHidden = matchesExcludePattern(e.name, globalExcludePatterns);
+      if ((manualHidden || ruleHidden) && !showManualHidden) return false;
       if (isHiddenEntry(e.name) && !showHidden) return false;
       return true;
     });
     return sortEntries(list, remoteSort);
-  }, [remoteEntries, remoteSort, rightKind, showHidden, showManualHidden, localHiddenMap]);
+  }, [remoteEntries, remoteSort, rightKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
 
   // Close context menu on any outside click / Esc
   useEffect(() => {
@@ -348,6 +370,19 @@ export function SftpPane({
     };
   }, [ctxMenu]);
 
+  // Auto-dismiss floating error toasts so they never linger or block the list
+  useEffect(() => {
+    if (!localError) return;
+    const timer = window.setTimeout(() => setLocalError(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [localError]);
+
+  useEffect(() => {
+    if (!remoteError) return;
+    const timer = window.setTimeout(() => setRemoteError(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [remoteError]);
+
   // Press Esc to dismiss deleting overlay & stop remaining queued deletions
   useEffect(() => {
     if (!deletingState) return;
@@ -361,8 +396,40 @@ export function SftpPane({
     return () => window.removeEventListener("keydown", onKey);
   }, [deletingState]);
 
+  const listDirectory = useCallback(
+    (kind: "local" | "remote", target: string) => {
+      if (kind === "local") return api.localList(target);
+      return isFtp ? api.ftpList(tabId, target) : api.sftpList(tabId, target);
+    },
+    [tabId, isFtp],
+  );
+
+  const applyLocal = useCallback((res: DirListing, silent = false) => {
+    setLocalPath(res.path);
+    localPathRef.current = res.path;
+    setLocalInput(res.path);
+    setLocalEntries(res.entries);
+    if (!silent) {
+      setLocalSelected(new Set());
+      localAnchorRef.current = null;
+    }
+  }, []);
+
+  const applyRemote = useCallback((res: DirListing, silent = false) => {
+    setRemotePath(res.path);
+    remotePathRef.current = res.path;
+    setRemoteInput(res.path);
+    setRemoteEntries(res.entries);
+    if (!silent) {
+      setRemoteSelected(new Set());
+      remoteAnchorRef.current = null;
+    }
+  }, []);
+
   const loadLocal = useCallback(
     async (target: string, silent = false, kindOverride?: "local" | "remote") => {
+      if (syncing.current) return;
+      const revision = syncRevision.current;
       const kind = kindOverride ?? leftKindRef.current;
       if (kind === "remote") {
         if (status === "connecting") {
@@ -383,32 +450,14 @@ export function SftpPane({
         setLoadingLocal(true);
       }
       try {
-        const res =
-          kind === "local"
-            ? await api.localList(target)
-            : isFtp
-              ? await api.ftpList(tabId, target)
-              : await api.sftpList(tabId, target);
-        setLocalPath(res.path);
-        localPathRef.current = res.path;
-        setLocalInput(res.path);
-        setLocalEntries(res.entries);
-        if (!silent) {
-          setLocalSelected(new Set());
-          localAnchorRef.current = null;
-        }
+        const res = await listDirectory(kind, target);
+        if (revision === syncRevision.current) applyLocal(res, silent);
       } catch (e) {
-        if (kind === "local" && target) {
+        if (revision !== syncRevision.current) return;
+        if (kind === "local" && target && (!localPathRef.current || kindOverride)) {
           try {
             const fallback = await api.localList("");
-            setLocalPath(fallback.path);
-            localPathRef.current = fallback.path;
-            setLocalInput(fallback.path);
-            setLocalEntries(fallback.entries);
-            if (!silent) {
-              setLocalSelected(new Set());
-              localAnchorRef.current = null;
-            }
+            applyLocal(fallback, silent);
             setLocalError(`初始本地目录不存在，已回退到主目录`);
             return;
           } catch {
@@ -420,11 +469,13 @@ export function SftpPane({
         if (!silent) setLoadingLocal(false);
       }
     },
-    [tabId, status, isFtp, error],
+    [listDirectory, applyLocal, status, isFtp, error],
   );
 
   const loadRemote = useCallback(
     async (target: string, silent = false, kindOverride?: "local" | "remote") => {
+      if (syncing.current) return;
+      const revision = syncRevision.current;
       const kind = kindOverride ?? rightKindRef.current;
       if (kind === "remote") {
         if (status === "connecting") {
@@ -445,32 +496,14 @@ export function SftpPane({
         setLoadingRemote(true);
       }
       try {
-        const res =
-          kind === "local"
-            ? await api.localList(target)
-            : isFtp
-              ? await api.ftpList(tabId, target)
-              : await api.sftpList(tabId, target);
-        setRemotePath(res.path);
-        remotePathRef.current = res.path;
-        setRemoteInput(res.path);
-        setRemoteEntries(res.entries);
-        if (!silent) {
-          setRemoteSelected(new Set());
-          remoteAnchorRef.current = null;
-        }
+        const res = await listDirectory(kind, target);
+        if (revision === syncRevision.current) applyRemote(res, silent);
       } catch (e) {
-        if (kind === "local" && target) {
+        if (revision !== syncRevision.current) return;
+        if (kind === "local" && target && (!remotePathRef.current || kindOverride)) {
           try {
             const fallback = await api.localList("");
-            setRemotePath(fallback.path);
-            remotePathRef.current = fallback.path;
-            setRemoteInput(fallback.path);
-            setRemoteEntries(fallback.entries);
-            if (!silent) {
-              setRemoteSelected(new Set());
-              remoteAnchorRef.current = null;
-            }
+            applyRemote(fallback, silent);
             setRemoteError(`初始本地目录不存在，已回退到主目录`);
             return;
           } catch {
@@ -482,7 +515,7 @@ export function SftpPane({
         if (!silent) setLoadingRemote(false);
       }
     },
-    [tabId, status, isFtp, error],
+    [listDirectory, applyRemote, status, isFtp, error],
   );
 
   useEffect(() => {
@@ -497,6 +530,8 @@ export function SftpPane({
   }, [tabId, loadLocal, loadRemote]);
 
   const togglePaneKind = (side: "local" | "remote") => {
+    if (syncing.current) return;
+    setSyncParents(null);
     if (side === "local") {
       const next: "local" | "remote" = leftKind === "local" ? "remote" : "local";
       setLeftKind(next);
@@ -753,36 +788,75 @@ export function SftpPane({
   const handleUpload = (entry: FileEntry) => handleUploadMany([entry]);
   const handleDownload = (entry: FileEntry) => handleDownloadMany([entry]);
 
-  const navigateParent = (side: "local" | "remote") => {
-    const parentOf = (kind: "local" | "remote", p: string) =>
-      kind === "local" ? parentLocalPath(p) : parentRemotePath(p);
-    if (side === "local" && localPath) {
-      loadLocal(parentOf(leftKind, localPath));
-      if (syncBrowse && remotePath) {
-        loadRemote(parentOf(rightKind, remotePath));
+  const navigatePair = async (left: string, right: string, parents: [string, string][]) => {
+    if (syncing.current || loadingLocal || loadingRemote) return;
+    syncing.current = true;
+    // Ignore pending background refreshes of the previous directories.
+    syncRevision.current++;
+    setLoadingLocal(true);
+    setLoadingRemote(true);
+    setLocalError(null);
+    setRemoteError(null);
+    try {
+      const [a, b] = await Promise.allSettled([
+        listDirectory(leftKind, left),
+        listDirectory(rightKind, right),
+      ]);
+      if (a.status === "rejected") setLocalError(String(a.reason));
+      if (b.status === "rejected") setRemoteError(String(b.reason));
+      if (a.status === "fulfilled" && b.status === "fulfilled") {
+        applyLocal(a.value);
+        applyRemote(b.value);
+        setSyncParents(parents);
       }
-    } else if (side === "remote" && remotePath) {
-      loadRemote(parentOf(rightKind, remotePath));
-      if (syncBrowse && localPath) {
-        loadLocal(parentOf(leftKind, localPath));
-      }
+    } finally {
+      syncing.current = false;
+      setLoadingLocal(false);
+      setLoadingRemote(false);
     }
   };
 
-  const enterDir = (side: "local" | "remote", entry: FileEntry) => {
-    const joinOf = (kind: "local" | "remote", base: string, name: string) =>
-      kind === "local" ? joinLocal(base, name) : joinRemote(base, name);
-    if (side === "local") {
-      loadLocal(entry.path);
-      if (syncBrowse && remotePath) {
-        loadRemote(joinOf(rightKind, remotePath, entry.name));
+  const navigateSingle = async (side: "local" | "remote", target: string, reason: string) => {
+    if (syncing.current) return;
+    const load = side === "local" ? loadLocal : loadRemote;
+    if (syncBrowse && target !== (side === "local" ? localPath : remotePath)) {
+      if (loadingLocal || loadingRemote) return;
+      const proceed = await ask(reason + "，是否退出同步浏览并仅切换当前侧？", {
+        title: "同步浏览",
+        okLabel: "退出并切换",
+        cancelLabel: "取消",
+      });
+      if (!proceed) {
+        if (side === "local") setLocalInput(localPath);
+        else setRemoteInput(remotePath);
+        return;
       }
-    } else {
-      loadRemote(entry.path);
-      if (syncBrowse && localPath) {
-        loadLocal(joinOf(leftKind, localPath, entry.name));
-      }
+      setSyncParents(null);
     }
+    await load(target);
+  };
+
+  const navigateParent = (side: "local" | "remote") => {
+    if (syncParents?.length) {
+      const [left, right] = syncParents[syncParents.length - 1];
+      return navigatePair(left, right, syncParents.slice(0, -1));
+    }
+    const [kind, path] = side === "local" ? [leftKind, localPath] : [rightKind, remotePath];
+    if (!path) return;
+    const parent = kind === "local" ? parentLocalPath(path) : parentRemotePath(path);
+    if (parent !== path) return navigateSingle(side, parent, "已到同步起始目录");
+  };
+
+  const enterDir = (side: "local" | "remote", entry: FileEntry) => {
+    if (!syncParents) return navigateSingle(side, entry.path, "");
+    const others = side === "local" ? remoteEntries : localEntries;
+    const match = others.find((item) => item.isDir && item.name === entry.name);
+    if (!match) return navigateSingle(side, entry.path, "另一侧没有同名目录");
+    return navigatePair(
+      side === "local" ? entry.path : match.path,
+      side === "remote" ? entry.path : match.path,
+      [...syncParents, [localPath, remotePath]],
+    );
   };
 
   const handleMkdir = (side: "local" | "remote") => {
@@ -1107,18 +1181,19 @@ export function SftpPane({
                 value={localInput}
                 onChange={(e) => setLocalInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") loadLocal(localInput);
+                  if (e.key === "Enter") void navigateSingle("local", localInput, "手动跳转将离开当前同步路径");
                 }}
               />
               <button
                 className={`sync-pill ${syncBrowse ? "active" : ""}`}
-                title="同步浏览：任意一侧进入同名目录或返回上级时，另一侧同步切换"
-                onClick={() => setSyncBrowse((v) => !v)}
+                disabled={!localPath || !remotePath || loadingLocal || loadingRemote}
+                title="以当前两侧目录为起点，同步进入同名子目录或返回上级。越过起点前会询问是否退出同步。"
+                onClick={() => setSyncParents(syncBrowse ? null : [])}
               >
                 <Link2 size={13} />
                 同步浏览
               </button>
-              {hiddenEntriesList.length > 0 && (
+              {(hiddenEntriesList.length > 0 || globalExcludePatterns.length > 0) && (
                 <button
                   className={`sync-pill ${showManualHidden ? "active" : ""}`}
                   title={
@@ -1129,14 +1204,26 @@ export function SftpPane({
                   onClick={() => setShowManualHidden((v) => !v)}
                 >
                   {showManualHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                  排除文件 ({hiddenEntriesList.length})
+                  {hiddenEntriesList.length > 0
+                    ? `排除文件 (${hiddenEntriesList.length})`
+                    : "全局排除"}
                 </button>
               )}
             </div>
 
-            {localError && <div className="sftp-error">{localError}</div>}
-
             <div className="sftp-table-shell">
+              {localError && (
+                <div className="sftp-error" role="alert">
+                  <span className="sftp-error-text">{localError}</span>
+                  <button
+                    className="sftp-error-close"
+                    onClick={() => setLocalError(null)}
+                    title="关闭提示"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
               {(loadingLocal || deletingState?.side === "local") && (
                 <div className="pane-loading-overlay">
                   <Loader2 size={20} className="spin" />
@@ -1209,7 +1296,8 @@ export function SftpPane({
                   {sortedLocal.map((entry) => {
                     const isManualHidden =
                       leftKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
-                    const isHidden = isHiddenEntry(entry.name) || isManualHidden;
+                    const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
+                    const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
                     return (
                     <tr
                       key={entry.path}
@@ -1241,6 +1329,9 @@ export function SftpPane({
                           )}
                           <span className="sftp-name-text">{entry.name}</span>
                           {isManualHidden && <span className="hidden-tag">已排除</span>}
+                          {!isManualHidden && isRuleHidden && (
+                            <span className="hidden-tag">全局排除</span>
+                          )}
                         </div>
                       </td>
                       <td className="sftp-size-col">{formatSize(entry.size, entry.isDir)}</td>
@@ -1276,7 +1367,7 @@ export function SftpPane({
                 value={remoteInput}
                 onChange={(e) => setRemoteInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") loadRemote(remoteInput);
+                  if (e.key === "Enter") void navigateSingle("remote", remoteInput, "手动跳转将离开当前同步路径");
                 }}
               />
               <button className="icon-btn" title="刷新" onClick={() => loadRemote(remotePath)}>
@@ -1295,9 +1386,19 @@ export function SftpPane({
               </button>
             </div>
 
-            {remoteError && <div className="sftp-error">{remoteError}</div>}
-
             <div className="sftp-table-shell">
+              {remoteError && (
+                <div className="sftp-error" role="alert">
+                  <span className="sftp-error-text">{remoteError}</span>
+                  <button
+                    className="sftp-error-close"
+                    onClick={() => setRemoteError(null)}
+                    title="关闭提示"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
               {(loadingRemote || status === "connecting" || deletingState?.side === "remote") && (
                 <div className="pane-loading-overlay">
                   <Loader2 size={20} className="spin" />
@@ -1384,7 +1485,8 @@ export function SftpPane({
                     sortedRemote.map((entry) => {
                       const isManualHidden =
                         rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
-                      const isHidden = isHiddenEntry(entry.name) || isManualHidden;
+                      const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
+                      const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
                       return (
                       <tr
                         key={entry.path}
@@ -1416,6 +1518,9 @@ export function SftpPane({
                             )}
                             <span className="sftp-name-text">{entry.name}</span>
                             {isManualHidden && <span className="hidden-tag">已排除</span>}
+                            {!isManualHidden && isRuleHidden && (
+                              <span className="hidden-tag">全局排除</span>
+                            )}
                           </div>
                         </td>
                         <td className="sftp-size-col">{formatSize(entry.size, entry.isDir)}</td>

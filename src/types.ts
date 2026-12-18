@@ -63,6 +63,7 @@ export interface AppSettings {
   lastUpdateCheck: number;
   transferConcurrency: number;
   transferExcludeRules: string;
+  globalExcludeRules: string;
   localHiddenPaths: Record<string, string>;
   showHidden: boolean;
   sftpSplitRatio: number;

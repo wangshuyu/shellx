@@ -52,6 +52,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub transfer_exclude_rules: String,
     #[serde(default)]
+    pub global_exclude_rules: String,
+    #[serde(default)]
     pub local_hidden_paths: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub show_hidden: bool,
@@ -80,6 +82,7 @@ impl Default for AppSettings {
             last_update_check: 0,
             transfer_concurrency: 3,
             transfer_exclude_rules: String::new(),
+            global_exclude_rules: String::new(),
             local_hidden_paths: BTreeMap::new(),
             show_hidden: true,
             sftp_split_ratio: 50.0,

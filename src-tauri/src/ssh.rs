@@ -137,6 +137,9 @@ pub async fn ssh_connect(
         }
     }
 
+    // Pre-open SFTP subsystem in background so switching to SFTP pane is instant
+    tokio::spawn(crate::sftp::warmup_sftp(conn.clone()));
+
     // Open PTY + Shell; if the server is SFTP-only and rejects shell, keep the SSH handle alive for SFTP
     let mut channel = match open_shell_channel(&handle_arc, cols, rows).await {
         Ok(ch) => ch,

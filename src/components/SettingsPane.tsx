@@ -5,6 +5,7 @@ import {
   Compass,
   Download,
   ExternalLink,
+  EyeOff,
   FileText,
   FolderOpen,
   Globe,
@@ -101,6 +102,7 @@ export function SettingsPane({
 }: Props) {
   const [transferConcurrency, setTransferConcurrency] = useState<number>(3);
   const [excludeRulesText, setExcludeRulesText] = useState<string>("");
+  const [globalExcludeRulesText, setGlobalExcludeRulesText] = useState<string>("");
   const [settings, setSettings] = useState<AppSettings>({
     logEnabled: true,
     logRetentionDays: 20,
@@ -110,6 +112,7 @@ export function SettingsPane({
     lastUpdateCheck: 0,
     transferConcurrency: 3,
     transferExcludeRules: "",
+    globalExcludeRules: "",
     localHiddenPaths: {},
     showHidden: true,
     sftpSplitRatio: 50,
@@ -161,6 +164,7 @@ export function SettingsPane({
         setSettings(cfg);
         setTransferConcurrency(cfg.transferConcurrency);
         setExcludeRulesText(cfg.transferExcludeRules);
+        setGlobalExcludeRulesText(cfg.globalExcludeRules);
       })
       .catch(() => {});
     api.masterPasswordStatus().then((s) => setMasterEnabled(s.enabled)).catch(() => {});
@@ -196,6 +200,26 @@ export function SettingsPane({
       .filter(Boolean);
     if (existing.some((r) => r.toLowerCase() === rule.toLowerCase())) return;
     updateExcludeRulesText([...existing, rule].join("\n"));
+  };
+
+  const updateGlobalExcludeRulesText = (text: string) => {
+    setGlobalExcludeRulesText(text);
+    api
+      .patchAppSettings({ globalExcludeRules: text })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+  };
+
+  const addGlobalPresetRule = (rule: string) => {
+    const existing = globalExcludeRulesText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (existing.some((r) => r.toLowerCase() === rule.toLowerCase())) return;
+    updateGlobalExcludeRulesText([...existing, rule].join("\n"));
   };
 
   const handleSaveSettings = async (next: AppSettings, silent = false) => {
@@ -482,6 +506,50 @@ export function SettingsPane({
                       type="button"
                       className="filter-preset-chip"
                       onClick={() => addPresetRule(preset)}
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-head">
+                  <div className="settings-card-left">
+                    <div className="settings-card-icon">
+                      <EyeOff size={16} />
+                    </div>
+                    <div className="settings-card-info">
+                      <div className="settings-card-title">全局排除规则</div>
+                      <div className="settings-card-desc">
+                        在文件列表中自动隐藏匹配的文件/目录，每行一条，支持 * / ? 通配符。
+                      </div>
+                    </div>
+                  </div>
+                  {globalExcludeRulesText.trim() && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => updateGlobalExcludeRulesText("")}
+                    >
+                      清空规则
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  className="filter-textarea"
+                  rows={6}
+                  placeholder={"例如：\n__pycache__\nnode_modules\n.git\n*.log"}
+                  value={globalExcludeRulesText}
+                  onChange={(e) => updateGlobalExcludeRulesText(e.target.value)}
+                />
+                <div className="filter-presets">
+                  {COMMON_EXCLUDE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="filter-preset-chip"
+                      onClick={() => addGlobalPresetRule(preset)}
                     >
                       + {preset}
                     </button>
