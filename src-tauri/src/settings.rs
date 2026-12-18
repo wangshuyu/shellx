@@ -32,6 +32,22 @@ fn default_sidebar_width() -> u32 {
     256
 }
 
+fn default_terminal_theme() -> String {
+    "xshell-dark".to_string()
+}
+
+fn default_terminal_font_size() -> u32 {
+    14
+}
+
+fn default_terminal_line_height() -> f64 {
+    1.12
+}
+
+fn default_terminal_cursor_style() -> String {
+    "block".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -69,6 +85,18 @@ pub struct AppSettings {
     pub custom_groups: Vec<String>,
     #[serde(default)]
     pub backup_dirty: bool,
+    #[serde(default = "default_terminal_theme")]
+    pub terminal_theme: String,
+    #[serde(default = "default_terminal_font_size")]
+    pub terminal_font_size: u32,
+    #[serde(default = "default_terminal_line_height")]
+    pub terminal_line_height: f64,
+    #[serde(default = "default_terminal_cursor_style")]
+    pub terminal_cursor_style: String,
+    #[serde(default = "default_true")]
+    pub terminal_copy_on_select: bool,
+    #[serde(default)]
+    pub terminal_right_click_paste: bool,
 }
 
 impl Default for AppSettings {
@@ -91,6 +119,12 @@ impl Default for AppSettings {
             show_manager_on_startup: false,
             custom_groups: Vec::new(),
             backup_dirty: false,
+            terminal_theme: default_terminal_theme(),
+            terminal_font_size: default_terminal_font_size(),
+            terminal_line_height: default_terminal_line_height(),
+            terminal_cursor_style: default_terminal_cursor_style(),
+            terminal_copy_on_select: true,
+            terminal_right_click_paste: false,
         }
     }
 }
@@ -153,6 +187,18 @@ fn normalize_settings(settings: &mut AppSettings) {
     };
     settings.transfer_panel_height = settings.transfer_panel_height.clamp(80, 480);
     settings.sidebar_width = settings.sidebar_width.clamp(180, 520);
+    settings.terminal_font_size = settings.terminal_font_size.clamp(10, 28);
+    settings.terminal_line_height = if settings.terminal_line_height.is_finite() {
+        (settings.terminal_line_height.clamp(1.0, 1.6) * 100.0).round() / 100.0
+    } else {
+        default_terminal_line_height()
+    };
+    if !matches!(
+        settings.terminal_cursor_style.as_str(),
+        "block" | "underline" | "bar"
+    ) {
+        settings.terminal_cursor_style = default_terminal_cursor_style();
+    }
 }
 
 #[tauri::command]

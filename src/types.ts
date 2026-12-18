@@ -72,6 +72,12 @@ export interface AppSettings {
   showManagerOnStartup: boolean;
   customGroups: string[];
   backupDirty: boolean;
+  terminalTheme: string;
+  terminalFontSize: number;
+  terminalLineHeight: number;
+  terminalCursorStyle: "block" | "underline" | "bar";
+  terminalCopyOnSelect: boolean;
+  terminalRightClickPaste: boolean;
 }
 
 export interface LogInfo {

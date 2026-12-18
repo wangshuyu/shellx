@@ -15,13 +15,18 @@ import {
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Terminal,
   Timer,
   Trash2,
+  Type,
+  Palette,
+  MousePointerClick,
 } from "lucide-react";
 import { api } from "../api";
+import { TERMINAL_THEMES } from "../terminalThemes";
 import type { AppSettings, LogInfo, UpdateCheckResult } from "../types";
 
-export type SettingsTab = "general" | "transfer" | "logs" | "security" | "update";
+export type SettingsTab = "general" | "terminal" | "transfer" | "logs" | "security" | "update";
 
 const COMMON_EXCLUDE_PRESETS = [
   "node_modules",
@@ -85,6 +90,7 @@ function ToggleSwitch({
 
 const NAV_ITEMS: { id: SettingsTab; label: string; icon: typeof Compass }[] = [
   { id: "general", label: "常规", icon: Compass },
+  { id: "terminal", label: "终端", icon: Terminal },
   { id: "transfer", label: "传输设置", icon: ArrowLeftRight },
   { id: "logs", label: "日志管理", icon: FileText },
   { id: "security", label: "主控密码", icon: ShieldCheck },
@@ -121,6 +127,12 @@ export function SettingsPane({
     showManagerOnStartup: false,
     customGroups: [],
     backupDirty: false,
+    terminalTheme: "xshell-dark",
+    terminalFontSize: 14,
+    terminalLineHeight: 1.12,
+    terminalCursorStyle: "block",
+    terminalCopyOnSelect: true,
+    terminalRightClickPaste: false,
   });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -175,6 +187,17 @@ export function SettingsPane({
     setTransferConcurrency(n);
     api
       .patchAppSettings({ transferConcurrency: n })
+      .then((saved) => {
+        setSettings(saved);
+        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+      })
+      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+  };
+
+  const patchTerminalSettings = (patch: Partial<AppSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+    api
+      .patchAppSettings(patch)
       .then((saved) => {
         setSettings(saved);
         window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
@@ -431,6 +454,212 @@ export function SettingsPane({
                   <div className="settings-shortcut-item">
                     <span>显示/隐藏底部日志面板</span>
                     <kbd>Alt + L</kbd>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeCategory === "terminal" && (
+            <>
+              <h2 className="settings-section-title">终端外观与交互</h2>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-head">
+                  <div className="settings-card-left">
+                    <div className="settings-card-icon">
+                      <Palette size={16} />
+                    </div>
+                    <div className="settings-card-info">
+                      <div className="settings-card-title">配色主题</div>
+                      <div className="settings-card-desc">
+                        内置 Xshell 风格柔和 16 色调色板，切换后立即应用到所有已打开的终端标签页。
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="term-theme-grid">
+                  {TERMINAL_THEMES.map((preset) => {
+                    const active = settings.terminalTheme === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`term-theme-card ${active ? "active" : ""}`}
+                        onClick={() => patchTerminalSettings({ terminalTheme: preset.id })}
+                      >
+                        <div
+                          className="term-theme-preview"
+                          style={{
+                            background: preset.theme.background,
+                            color: preset.theme.foreground,
+                          }}
+                        >
+                          <span style={{ color: preset.theme.green }}>user@host</span>
+                          <span>:</span>
+                          <span style={{ color: preset.theme.blue }}>~/app</span>
+                          <span>$ ls</span>
+                          <div className="term-theme-dots">
+                            <span style={{ background: preset.theme.red }} />
+                            <span style={{ background: preset.theme.green }} />
+                            <span style={{ background: preset.theme.yellow }} />
+                            <span style={{ background: preset.theme.blue }} />
+                            <span style={{ background: preset.theme.cyan }} />
+                          </div>
+                        </div>
+                        <span className="term-theme-name">{preset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Type size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">字号与行高</div>
+                    <div className="settings-card-desc">
+                      在终端内也可随时用 Ctrl + 滚轮 或 Ctrl + +/-/0 实时缩放字号。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right" style={{ gap: 8 }}>
+                  <div className="concurrency-group">
+                    {[12, 13, 14, 15, 16, 18].map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        className={`concurrency-btn ${settings.terminalFontSize === sz ? "active" : ""}`}
+                        onClick={() => patchTerminalSettings({ terminalFontSize: sz })}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="concurrency-group">
+                    {[1.05, 1.12, 1.22].map((lh) => (
+                      <button
+                        key={lh}
+                        type="button"
+                        className={`concurrency-btn ${Math.abs(settings.terminalLineHeight - lh) < 0.02 ? "active" : ""}`}
+                        style={{ minWidth: 42 }}
+                        onClick={() => patchTerminalSettings({ terminalLineHeight: lh })}
+                      >
+                        {lh}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Terminal size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">光标样式</div>
+                    <div className="settings-card-desc">
+                      选择终端闪烁光标的外观形态。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <div className="concurrency-group">
+                    {(
+                      [
+                        ["block", "方块"],
+                        ["underline", "下划线"],
+                        ["bar", "竖线"],
+                      ] as const
+                    ).map(([style, label]) => (
+                      <button
+                        key={style}
+                        type="button"
+                        className={`concurrency-btn ${settings.terminalCursorStyle === style ? "active" : ""}`}
+                        style={{ width: "auto", padding: "0 10px" }}
+                        onClick={() => patchTerminalSettings({ terminalCursorStyle: style })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <MousePointerClick size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">选中文本自动复制</div>
+                    <div className="settings-card-desc">
+                      Xshell 风格：鼠标左键拖选终端内容后立即写入剪贴板。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <ToggleSwitch
+                    checked={settings.terminalCopyOnSelect}
+                    label="选中文本自动复制"
+                    onChange={(v) => patchTerminalSettings({ terminalCopyOnSelect: v })}
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <MousePointerClick size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">右键直接复制/粘贴（跳过菜单）</div>
+                    <div className="settings-card-desc">
+                      关闭时右键弹出菜单（复制/粘贴/全选/查找/清屏）；开启后有选中时右键直接复制、无选中时直接粘贴。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right">
+                  <ToggleSwitch
+                    checked={settings.terminalRightClickPaste}
+                    label="鼠标右键直接粘贴"
+                    onChange={(v) => patchTerminalSettings({ terminalRightClickPaste: v })}
+                  />
+                </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <Keyboard size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">终端快捷键</div>
+                    <div className="settings-card-desc">
+                      无选中文本时 Ctrl+C 仍正常发送中断信号（^C）。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-shortcut-grid">
+                  <div className="settings-shortcut-item">
+                    <span>复制选中内容</span>
+                    <kbd>Ctrl + C / Ctrl + Shift + C</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>粘贴剪贴板</span>
+                    <kbd>右键 / Ctrl + V</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>搜索终端历史输出</span>
+                    <kbd>Ctrl + F</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>缩放 / 重置字号</span>
+                    <kbd>Ctrl + 滚轮 / Ctrl + 0</kbd>
                   </div>
                 </div>
               </div>
