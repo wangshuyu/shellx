@@ -1,0 +1,138 @@
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:30px}
+body{font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#101b34}
+label,a{font:inherit;color:inherit;cursor:pointer;border:0;background:none;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:0;transition:.18s}
+a:hover{color:#1666ee}
+img{width:19px;height:19px;flex-shrink:0}
+.wrap{width:min(1140px,90%);margin:auto}
+header{background:#ffffffed;border-bottom:1px solid #e4eaf6}
+header .wrap,footer{display:flex;align-items:center;justify-content:space-between;height:76px}
+.brand{font:bold 25px Arial;letter-spacing:-1px;gap:10px}
+.brand img{width:36px;height:36px}
+nav{display:flex;gap:42px;font-size:15px;color:#45516a}
+nav a:first-child{color:#1462ed}
+.source,.secondary{border:1px solid #d8dfeb;background:white;border-radius:9px;font-weight:600}
+.source{padding:7px 15px;font-size:15px}
+.source img:last-child{width:15px}
+.hero{position:relative;isolation:isolate;text-align:center;overflow:hidden;background:radial-gradient(ellipse at 50% 5%,white 5%,transparent 52%),linear-gradient(#f6faff,#dfedff 58%,white 92%)}
+.hero:before,.waves{position:absolute;inset:0;width:100%;height:680px;z-index:-1;pointer-events:none}
+.hero:before{content:"";background-image:linear-gradient(#5a8cc210 1px,transparent 1px),linear-gradient(90deg,#5a8cc210 1px,transparent 1px);background-size:52px 52px;mask-image:linear-gradient(black,transparent)}
+.intro{padding:clamp(52px,5.2vw,84px) 16px 56px}
+.badge{border:1px solid #cddffe;background:#eff6ff;border-radius:30px;color:#245fca;padding:5px 12px 5px 14px;font-size:13px;font-weight:500}
+i{display:inline-block;width:7px;height:7px;background:#3cdb99;border-radius:50%;flex-shrink:0}
+.badge i{box-shadow:0 0 0 3px #d6f4e9;background:#20c17b}
+.badge span{height:12px;border-left:1px solid #bbd2f5}
+.badge img{width:14px}
+h1{font-size:clamp(42px,5.05vw,80px);line-height:1.2;letter-spacing:-.048em;margin:25px auto 21px;font-weight:800}
+h1 strong{background:linear-gradient(110deg,#1556ef,#158aff 70%,#05b6e7);background-clip:text;color:transparent}
+p{color:#53617a;margin:0;line-height:1.85}
+.intro p{font-size:clamp(17px,1.33vw,21px)}
+.actions,.switch{display:flex;justify-content:center;gap:16px;margin-top:32px}
+.primary,.secondary{height:52px;padding:0 26px;border-radius:10px;font-weight:600}
+.primary{color:white;background:linear-gradient(115deg,#2376ff,#1756ee);box-shadow:0 6px 18px #145aef35}
+.primary:hover{color:white;filter:brightness(1.09);transform:translateY(-2px)}
+.secondary{box-shadow:0 3px 8px #334a7410}
+.secondary img{width:16px;}
+#demo{width:min(1060px,88%);margin:auto;background:#ffffffb0;padding:7px;border:1px solid white;border-radius:21px;box-shadow:0 24px 65px #23499130,0 0 0 1px #b8cae059;text-align:left}
+.window{background:#0d1422;color:#c3cfe3;border-radius:14px;overflow:hidden;font-size:14px}
+.window img{width:16px;height:16px}
+.window label:hover{background:#293752}
+.titlebar,.workspace,.tabs,.status,.content,aside div,.files div,.files strong{display:flex;align-items:center;gap:10px}
+.titlebar{height:43px;background:#1b2537;color:#eef4ff;padding:0 18px;gap:20px;font-weight:600}
+.titlebar img:first-child{width:23px;height:23px;margin-right:-12px}
+.titlebar span,.tabs span,.status span{flex:1}
+.titlebar img:not(:first-child){width:14px}
+.workspace,.content{align-items:stretch;gap:0}
+.rail,aside,.tabs,.status{background:#141e30}
+.rail{width:53px;display:flex;align-items:center;gap:23px;padding:17px 0;color:#96a7c1;background:#10192a}
+.rail, .pane{flex-direction:column}
+.rail img{width:20px;height:20px}
+.rail label{color:#5caaff}
+.rail>img:last-child{margin-top:auto}
+aside{width:21%;padding:15px 9px;border-inline:1px solid #273248}
+aside b{display:block;margin:0 9px 13px}
+aside div,aside label{justify-content:flex-start;width:100%;height:36px;padding:0 7px;gap:7px;border-radius:6px}
+aside label:has(i){padding-left:28px}
+aside i{margin-left:auto}
+.workspace:has(#web:checked) aside [for=web],.workspace:has(#db:checked) aside [for=db],.workspace:has(#dev:checked) aside [for=dev],.tabs label:has([name=mode]:checked){background:#203b66;color:#80baff}
+.pane{display:flex;flex:1;min-width:0}
+.tabs{height:44px;padding-right:10px;gap:3px}
+.tabs label{height:100%;padding:0 15px;font-size:13px}
+.tabs :has([name=host]:checked){border-top:2px solid #438cff;background:#0d1422;color:white}
+.tabs label:has([name=mode]){padding:7px;height:auto;border-radius:5px}
+.content{flex:1;min-height:356px}
+.terminal{padding:24px 4%;font:15px/1.55 Consolas,monospace;color:#dbe5f6;flex:1}
+.terminal em{font-style:normal;color:#5ee4ae}
+.terminal b{color:#61b5ff}
+.report{display:flex;align-items:center;gap:7%;margin:14px 0 22px}
+.report img{width:29%;max-width:167px;height:auto}
+.colors{display:flex;margin-top:12px}
+.colors span{width:23px;height:15px}
+.cursor{display:inline-block;background:#d8e7ff;width:8px;height:16px;vertical-align:middle}
+.status{font-size:12px;padding:6px 14px;border-top:1px solid #253451}
+.files{flex:1;border-left:1px solid #29364a}
+.files div,.files strong{padding:10px 12px;border-bottom:1px solid #222e42}
+.workspace:has(#split:checked) .content .report img{display:none}
+.workspace:has(#split:checked) .content .terminal{font-size:13px;padding:20px}
+.switch{gap:5px}
+.switch label{padding:9px 17px;border-radius:8px;color:#586581;font-size:15px}
+.hero:has(#shell:checked) .switch [for=shell],.hero:has(#files:checked) .switch [for=files],.hero:has(#split:checked) .switch [for=split],.switch label:hover{color:#165fe7;background:#ebf3ff}
+#features,#scenarios{text-align:center;padding:90px 0}
+h2{font-size:36px;margin:0 0 35px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:left}
+article{padding:30px;border:1px solid #e2eaf6;border-radius:16px;background:linear-gradient(#f7faff,white)}
+article img{width:28px;height:28px}
+h3{margin:12px 0 8px;font-size:20px}
+#scenarios{background:#eef5ff;padding:65px 6%}
+#scenarios h2{margin-bottom:12px}
+
+footer{gap:24px;color:#4a5b74;font-size:14px}
+footer .brand{margin-right:auto;font-size:20px}
+footer img{max-width:28px;max-height:28px}
+@media(max-width:960px){
+ aside{width:190px}
+ .rail,.tabs label:nth-child(3):not(:has([name=host]:checked)){display:none}
+ .workspace:has(#split:checked) .content .terminal+.files{display:none}
+ .grid{grid-template-columns:1fr 1fr}
+ nav{gap:20px}
+ #demo{width:94%}
+}
+@media(max-width:760px){
+ header .wrap{height:64px}
+ .brand{font-size:22px}
+ .brand img{width:31px;height:31px}
+ nav,aside,.tabs label:not(:has([name=host]:checked),:has([name=mode])){display:none}
+ .intro{padding:42px 8px 38px}
+ h1{font-size:clamp(33px,8.8vw,48px);margin:20px 0 16px}
+ h1 strong{display:block;font-size:1.24em;margin-top:5px}
+ .intro p{font-size:clamp(12px,3.5vw,16px)}
+ .actions{gap:10px;margin-top:23px}
+ .actions a{height:46px;font-size:14px;padding:0 15px}
+ .waves{top:100px;height:480px}
+ #demo{padding:4px;border-radius:15px}
+ .window{font-size:12px;border-radius:11px}
+ .titlebar,.tabs{height:36px}
+ .terminal,.workspace:has(#split:checked) .content .terminal{font-size:clamp(10px,2.7vw,14px);padding:16px 10px}
+ .report{gap:4%}
+ .colors span{width:15px;height:12px}
+ .content{min-height:270px;flex-wrap:wrap}
+ .workspace:has(#split:checked) .content .terminal{flex-basis:100%}
+ .files div,.files strong{padding:8px;gap:6px}
+ .status{font-size:10px}
+ .switch label{font-size:13px;padding:8px;gap:5px}
+ .grid{grid-template-columns:1fr}
+ #features{padding:60px 0}
+ h2{font-size:28px}
+ footer{gap:12px;font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+input{position:absolute;opacity:0;width:1px;height:1px}
+label:has(:focus-visible){outline:2px solid #65acff}
+.workspace:has(#hide:checked) aside,aside:has(#fold:checked) :is([for=web],[for=db]),.workspace:has(#shell:checked) .files,.workspace:has(#files:checked) .terminal,.output{display:none}
+aside:has(#fold:checked) label:first-of-type img:first-of-type{transform:rotate(-90deg)}
+.workspace:has(#web:checked) .web,.workspace:has(#db:checked) .db,.workspace:has(#dev:checked) .dev{display:block}
+
+.switch label:not(:hover) img{filter:grayscale(1) brightness(1.25)}
+.tabs label:has([name=mode]) img{filter:grayscale(1) brightness(1.9)}
+.tabs label:has([name=mode]:checked) img,.rail label img{filter:brightness(1.6) saturate(.7)}
