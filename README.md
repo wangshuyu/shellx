@@ -29,6 +29,8 @@
   - Optional **Master Password** protection using **PBKDF2-HMAC-SHA256** (100,000 iterations) and **AES-256-GCM** (`ring`) to encrypt stored session passwords and private key passphrases on disk.
 - **GitHub Cloud Backup**
   - Sign in via **GitHub OAuth Device Flow** (no personal access token copy-paste required).
+  - For multiple computers, choose multi-device sign-in in the GitHub menu. Create a separate fine-grained personal access token for each computer under the same account, granting only **Account permissions → Gists → Read and write**. Replace an expired or revoked token on that computer only. Windows protects newly saved credentials with DPAPI. Do not copy `github_auth.json` between machines.
+  - Computers share a single Gist. Back up local changes before restoring on another device. Backup and restore overwrite the destination without merging.
   - Back up and restore sessions and custom groups to a **private GitHub Gist** (`shellx-backup.json`). When Master Password is enabled, credentials remain encrypted in the backup.
 - **Desktop Ergonomics**
   - **System tray** integration (closing the window minimizes to tray; quick access to show window, settings, or quit).

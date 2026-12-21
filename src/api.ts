@@ -45,6 +45,8 @@ export const api = {
   openAppDir: () => invoke<void>("open_app_dir"),
 
   githubStatus: () => invoke<GitHubStatus>("github_status"),
+  githubLoginDeviceToken: (token: string) =>
+    invoke<GitHubStatus>("github_login_device_token", { token }),
   githubStartDeviceFlow: (clientId: string) =>
     invoke<DeviceCodeInfo>("github_start_device_flow", { clientId }),
   githubPollDeviceFlow: (clientId: string, deviceCode: string) =>

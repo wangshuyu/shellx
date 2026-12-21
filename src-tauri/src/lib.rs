@@ -25,6 +25,9 @@ fn show_main_window(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .manage(FtpState::default())
@@ -92,6 +95,7 @@ pub fn run() {
             settings::open_external_url,
             settings::open_app_dir,
             github::github_status,
+            github::github_login_device_token,
             github::github_start_device_flow,
             github::github_poll_device_flow,
             github::github_logout,

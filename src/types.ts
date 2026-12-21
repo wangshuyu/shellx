@@ -103,6 +103,7 @@ export interface UpdateCheckResult {
 
 export interface GitHubStatus {
   loggedIn: boolean;
+  deviceToken?: boolean;
   login?: string;
   name?: string;
   avatarUrl?: string;

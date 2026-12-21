@@ -37,6 +37,7 @@ export function GitHubAccountWidget({
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<GitHubStatus>({ loggedIn: false });
   const [showDetails, setShowDetails] = useState(false);
+  const [tokenForm, setTokenForm] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState<DeviceCodeInfo | null>(null);
   const [codeState, setCodeState] = useState<"ready" | "copied" | "manual">("ready");
   const [pageOpened, setPageOpened] = useState(false);
@@ -76,6 +77,31 @@ export function GitHubAccountWidget({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
+
+  const openTokenForm = () => {
+    setNotice(null);
+    setTokenForm(true);
+  };
+
+  const handleTokenLogin = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const input = event.currentTarget.elements.namedItem("deviceToken") as HTMLInputElement;
+    const token = input.value.trim();
+    input.value = "";
+    setBusy(true);
+    setNotice(null);
+    try {
+      const account = await api.githubLoginDeviceToken(token);
+      setStatus(account);
+      setTokenForm(false);
+      setNotice({ kind: "ok", text: "本机已使用独立令牌登录。已有备份和本地会话已保留。" });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleLogin = async () => {
     stopPolling();
@@ -147,7 +173,7 @@ export function GitHubAccountWidget({
     if (message.startsWith("GITHUB_AUTH_REQUIRED:")) {
       // Keep the stored Gist association for reauthorization with the same account.
       setStatus({ loggedIn: false });
-      setNotice({ kind: "err", text: "GitHub 授权已失效 (401)，请用原账号重新登录后重试。本地会话未被修改。" });
+      setNotice({ kind: "err", text: "GitHub 凭据无效 (401)，请用原账号重新登录。多台电脑建议分别使用独立令牌。本地会话未被修改。" });
       return;
     }
     setNotice({ kind: "err", text: message });
@@ -233,7 +259,28 @@ export function GitHubAccountWidget({
     <div ref={rootRef} className="gh-account-anchor">
       {open && (
         <div className="gh-popover">
-          {status.loggedIn ? (
+          {tokenForm ? (
+            <form className="gh-form" onSubmit={handleTokenLogin}>
+              <strong className="gh-lead">多设备登录</strong>
+              <div className="gh-lead">
+                用同一 GitHub 账号{status.login ? ` @${status.login}` : ""}为每台电脑创建独立令牌，分别命名，如 ShellX-公司、ShellX-家里。<br />
+                只需在 Account permissions 中将 Gists 设为 Read and write，无需授予私有仓库访问权限。
+              </div>
+              <button type="button" className="btn" disabled={busy}
+                onClick={() => api.openExternalUrl("https://github.com/settings/personal-access-tokens/new?gists=write")
+                  .catch((err) => setNotice({ kind: "err", text: String(err) }))}>
+                <ExternalLink size={16} /> 前往 GitHub 创建本机令牌
+              </button>
+              <input type="password" name="deviceToken" autoComplete="off" required disabled={busy}
+                aria-label="本机 GitHub 细粒度令牌" placeholder="粘贴 github_pat_ 开头的令牌" />
+              {notice && <div className={`gh-notice ${notice.kind}`} role="alert">{notice.text}</div>}
+              <button className="btn btn-primary" disabled={busy} type="submit">
+                {busy ? "正在验证…" : "验证并登录本机"}
+              </button>
+              <button type="button" className="gh-link-btn" disabled={busy}
+                onClick={() => { setTokenForm(false); setNotice(null); }}>返回</button>
+            </form>
+          ) : status.loggedIn ? (
             <div className="gh-card-body">
               <div className="gh-user-row">
                 {status.avatarUrl ? (
@@ -282,6 +329,9 @@ export function GitHubAccountWidget({
               {notice && <div className={`gh-notice ${notice.kind}`}>{notice.text}</div>}
 
               <div className="gh-card-footer">
+                <button className="gh-link-btn" disabled={busy || loggingOut} onClick={openTokenForm}>
+                  {status.deviceToken ? "更换本机独立令牌" : "切换到多设备登录"}
+                </button>
                 <button className="gh-link-btn danger" disabled={busy || loggingOut} onClick={handleLogout}>
                   <LogOut size={13} />
                   退出登录
@@ -351,7 +401,10 @@ export function GitHubAccountWidget({
                     disabled={busy}
                     onClick={handleLogin}
                   >
-                    {busy ? "正在连接 GitHub..." : "登录"}
+                    {busy ? "正在连接 GitHub..." : "GitHub 快捷登录"}
+                  </button>
+                  <button className="btn gh-login-btn" disabled={busy} onClick={openTokenForm}>
+                    多设备登录（独立令牌）
                   </button>
                 </>
               )}

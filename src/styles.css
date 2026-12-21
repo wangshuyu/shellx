@@ -2230,7 +2230,16 @@ select:focus {
   padding-top: 8px;
   border-top: 1px solid var(--border);
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+}
+
+.gh-form input[type="password"] {
+  width: 100%;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  background: rgba(0, 0, 0, 0.15);
 }
 
 .gh-popover:has(.gh-form) {
