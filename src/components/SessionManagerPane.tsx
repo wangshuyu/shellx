@@ -1,3 +1,4 @@
+import { XshellImport } from "./XshellImport";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   ChevronDown,
@@ -23,6 +24,7 @@ interface Props {
   onConnect: (session: SessionConfig) => void;
   groups: string[];
   onManageGroups: (action: GroupAction) => void;
+  onImport: (items: SessionConfig[]) => Promise<void>;
   onAdd: (group?: string) => void;
   onEdit: (session: SessionConfig) => void;
   onDuplicate: (session: SessionConfig) => void;
@@ -44,6 +46,7 @@ export function SessionManagerPane({
   onConnect,
   groups,
   onManageGroups,
+  onImport,
   onAdd,
   onEdit,
   onDuplicate,
@@ -326,6 +329,7 @@ export function SessionManagerPane({
           />
           启动时打开会话管理标签页
         </label>
+        <XshellImport sessions={sessions} onImport={onImport} />
         <span className="manager-page-hint">双击连接，右键新建或管理会话</span>
       </div>
     </div>

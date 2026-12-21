@@ -1293,8 +1293,10 @@ select:focus {
 }
 
 .transfer-header {
-  height: 30px;
-  padding: 0 10px 0 12px;
+  min-height: 30px;
+  padding: 3px 10px 3px 12px;
+  flex-wrap: wrap;
+  gap: 4px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -1309,6 +1311,7 @@ select:focus {
 
 .transfer-header-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1325,6 +1328,7 @@ select:focus {
 
 .transfer-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -1410,7 +1414,12 @@ select:focus {
   color: var(--text-primary);
 }
 
-.transfer-action-btn:hover {
+.transfer-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.transfer-action-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }

@@ -1,9 +1,10 @@
+import { QuickCommandMenu, pasteSafe, highlightOutput } from "./TerminalTools";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { CheckSquare, ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, RotateCw, Search, X } from "lucide-react";
+import { Check, ClipboardPaste, Columns2, Copy, Eraser, Highlighter, CheckSquare, ChevronDown, ChevronUp, RotateCw, Rows2, Search, Square, X } from "lucide-react";
 import { api } from "../api";
 import { getTerminalTheme, TERMINAL_FONT_FAMILY } from "../terminalThemes";
 import type { AppSettings, ConnStatus, SessionConfig } from "../types";
@@ -17,6 +18,10 @@ interface Props {
   connectSeq: number;
   onStatusChange: (status: ConnStatus, error?: string) => void;
   onReconnect: () => void;
+  splitStacked?: boolean;
+  onSplit?: (stacked: boolean) => void;
+  onUnsplit?: () => void;
+  onClose?: () => void;
 }
 
 interface TermPrefs {
@@ -66,6 +71,10 @@ export function TerminalPane({
   connectSeq,
   onStatusChange,
   onReconnect,
+  splitStacked,
+  onSplit,
+  onUnsplit,
+  onClose,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -195,7 +204,7 @@ export function TerminalPane({
       navigator.clipboard
         .readText()
         .then((text) => {
-          if (text) term.paste(text);
+          void pasteSafe(term,text);
         })
         .catch(() => {});
     };
@@ -211,6 +220,7 @@ export function TerminalPane({
         return false;
       }
       if (e.shiftKey && key === "v") {
+        e.preventDefault();
         pasteClipboard();
         return false;
       }
@@ -220,6 +230,7 @@ export function TerminalPane({
         return false;
       }
       if (!e.shiftKey && key === "v") {
+        e.preventDefault();
         pasteClipboard();
         return false;
       }
@@ -259,7 +270,7 @@ export function TerminalPane({
 
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
-      if (prefsRef.current.rightClickPaste) {
+      if (prefsRef.current.rightClickPaste && !e.shiftKey) {
         if (term.hasSelection()) {
           copySelection();
           term.clearSelection();
@@ -269,7 +280,7 @@ export function TerminalPane({
         return;
       }
       const x = Math.min(e.clientX, Math.max(8, window.innerWidth - 180));
-      const y = Math.min(e.clientY, Math.max(8, window.innerHeight - 210));
+      const y = e.clientY;
       setCtxMenu({ x, y, hasSelection: term.hasSelection() });
     };
 
@@ -279,6 +290,25 @@ export function TerminalPane({
       persistFontSize(prefsRef.current.fontSize + (e.deltaY < 0 ? 1 : -1));
     };
 
+    const onPaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      void pasteSafe(term, e.clipboardData?.getData("text/plain") ?? "");
+    };
+    el.addEventListener("paste", onPaste, true);
+    const cwd = term.parser.registerOscHandler(7, (value) => {
+      try {
+        const url = new URL(value);
+        if (url.protocol === "file:") {
+          const path = decodeURIComponent(url.pathname);
+          if (!/[\x00-\x1f]/.test(path))
+            window.dispatchEvent(new CustomEvent("shellx:cwd", { detail: { tabId, path } }));
+        }
+      } catch {
+        /* malformed OSC */
+      }
+      return true;
+    });
     el.addEventListener("mouseup", onMouseUp);
     el.addEventListener("contextmenu", onContextMenu);
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -301,17 +331,21 @@ export function TerminalPane({
       if (event.payload.tabId !== tabId) return;
       term.write(base64ToBytes(event.payload.data));
     }).then((fn) => {
-      unlistenOut = fn;
+      if(termRef.current===term) unlistenOut = fn;else fn();
     });
 
     listen<{ tabId: string; reason: string }>("ssh:shell_closed", (event) => {
       if (event.payload.tabId !== tabId) return;
+      setReconnecting(false);
+      if(!event.payload.reason.includes("SFTP 仍可用"))onStatusChange("disconnected",event.payload.reason);
       term.writeln(`\r\n\x1b[33m[${event.payload.reason}]\x1b[0m`);
     }).then((fn) => {
-      unlistenClosed = fn;
+      if(termRef.current===term) unlistenClosed = fn;else fn();
     });
 
     return () => {
+      cwd.dispose();
+      el.removeEventListener("paste",onPaste,true);
       el.removeEventListener("mouseup", onMouseUp);
       el.removeEventListener("contextmenu", onContextMenu);
       el.removeEventListener("wheel", onWheel);
@@ -326,6 +360,22 @@ export function TerminalPane({
     };
   }, [tabId, persistFontSize, showToast]);
 
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => {
+    const subscriptions = [
+      listen<string>("ssh:reconnecting", ({ payload }) => {
+        if (payload === tabId) setReconnecting(true);
+      }),
+      listen<string>("ssh:reconnected", ({ payload }) => {
+        if (payload === tabId) setReconnecting(false);
+      }),
+    ];
+    return () => subscriptions.forEach((p) => void p.then((stop) => stop()));
+  }, [tabId]);
+  const [highlight, setHighlight] = useState(false);
+  useEffect(() => {
+    if (visible && highlight && termRef.current) return highlightOutput(termRef.current);
+  }, [highlight, visible]);
   // Connect or reconnect when connectSeq changes
   useEffect(() => {
     let cancelled = false;
@@ -337,13 +387,13 @@ export function TerminalPane({
       term.writeln(`\x1b[36m正在连接 ${session.username}@${session.host}:${session.port} ...\x1b[0m`);
     }
 
+    setReconnecting(false);
     onStatusChange("connecting");
 
     const cols = term?.cols || 100;
     const rows = term?.rows || 30;
 
-    api
-      .sshConnect(tabId, session, cols, rows)
+    Promise.resolve().then(()=>cancelled?undefined:api.sshConnect(tabId,session,cols,rows))
       .then(() => {
         if (cancelled) return;
         onStatusChange("connected");
@@ -432,7 +482,7 @@ export function TerminalPane({
     navigator.clipboard
       .readText()
       .then((text) => {
-        if (text) term?.paste(text);
+        if(term) void pasteSafe(term,text);
       })
       .catch(() => {});
     term?.focus();
@@ -461,8 +511,25 @@ export function TerminalPane({
 
   const activePreset = getTerminalTheme(prefs.themeId);
 
+  const menuHeight = onClose ? 430 : onSplit ? 365 : 290;
+  const menuTop = Math.min(ctxMenu?.y ?? 0, Math.max(8, window.innerHeight - menuHeight));
   return (
     <div className="pane-slot" style={{ display: visible ? "flex" : "none" }}>
+      {reconnecting && (
+        <div className="terminal-banner">
+          正在自动重连
+          <button
+            className="btn btn-sm"
+            onClick={async () => {
+              await api.sshDisconnect(tabId);
+              setReconnecting(false);
+              onStatusChange("disconnected", "已取消重连");
+            }}
+          >
+            取消重连
+          </button>
+        </div>
+      )}
       {status === "disconnected" && (
         <div className="terminal-banner">
           <span>连接已断开{error ? `：${error}` : ""}</span>
@@ -541,7 +608,10 @@ export function TerminalPane({
         {ctxMenu && (
           <div
             className="ctx-menu"
-            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            style={{
+              left: ctxMenu.x,
+              top: menuTop,
+            }}
             onMouseDown={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
           >
@@ -561,6 +631,15 @@ export function TerminalPane({
               <span className="ctx-shortcut">Ctrl+V</span>
             </button>
             <div className="ctx-sep" />
+            <QuickCommandMenu
+              tabId={tabId}
+              sessionId={session.id}
+              term={() => termRef.current}
+              onDismiss={() => setCtxMenu(null)}
+              x={ctxMenu.x}
+              y={menuTop}
+            />
+            <div className="ctx-sep" />
             <button type="button" className="ctx-item" onClick={handleCtxSelectAll}>
               <CheckSquare size={13} />
               <span>全选</span>
@@ -571,10 +650,98 @@ export function TerminalPane({
               <span className="ctx-shortcut">Ctrl+F</span>
             </button>
             <div className="ctx-sep" />
+            <button
+              type="button"
+              className="ctx-item"
+              aria-pressed={highlight}
+              onClick={() => {
+                setHighlight((v) => !v);
+                setCtxMenu(null);
+                termRef.current?.focus();
+              }}
+            >
+              <Highlighter size={13} />
+              <span>日志高亮</span>
+              {highlight && <Check className="ctx-shortcut" size={13} />}
+            </button>
             <button type="button" className="ctx-item" onClick={handleCtxClear}>
               <Eraser size={13} />
               <span>清屏</span>
             </button>
+            {onSplit && (
+              <>
+                <div className="ctx-sep" />
+                {splitStacked !== undefined ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        onSplit(!splitStacked);
+                      }}
+                    >
+                      {splitStacked ? <Columns2 size={13} /> : <Rows2 size={13} />}
+                      <span>{splitStacked ? "切换为左右分屏" : "切换为上下分屏"}</span>
+                    </button>
+                    {onUnsplit && (
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onClick={() => {
+                          setCtxMenu(null);
+                          onUnsplit();
+                        }}
+                      >
+                        <Square size={13} />
+                        <span>取消分屏</span>
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        onSplit(false);
+                      }}
+                    >
+                      <Columns2 size={13} />
+                      <span>左右分屏</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ctx-item"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        onSplit(true);
+                      }}
+                    >
+                      <Rows2 size={13} />
+                      <span>上下分屏</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            {onClose && (
+              <>
+                <div className="ctx-sep" />
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onClose();
+                  }}
+                >
+                  <X size={13} />
+                  <span>关闭当前窗格</span>
+                </button>
+              </>
+            )}
           </div>
         )}
         <div className="terminal-host" ref={containerRef} />

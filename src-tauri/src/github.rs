@@ -135,6 +135,8 @@ pub struct DevicePollResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commands: Option<Vec<QuickCommand>>,
     version: u32,
     updated_at: u64,
     #[serde(default)]
@@ -149,9 +151,18 @@ pub struct GitHubBackupResult {
     pub session_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickCommand {
+    name: String,
+    group: String,
+    text: String,
+    scope: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubRestoreResult {
+    pub commands: Option<Vec<QuickCommand>>,
     pub sessions: Vec<SessionConfig>,
     pub custom_groups: Vec<String>,
     pub updated_at: u64,
@@ -651,6 +662,7 @@ pub async fn github_logout() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn github_backup_sessions(
+    commands: Option<Vec<QuickCommand>>,
     custom_groups: Vec<String>,
 ) -> Result<GitHubBackupResult, String> {
     let _guard = AUTH_LOCK.lock().await;
@@ -660,6 +672,7 @@ pub async fn github_backup_sessions(
     let now = now_unix_sec();
 
     let payload = BackupPayload {
+        commands,
         version: 1,
         updated_at: now,
         custom_groups,
@@ -770,6 +783,7 @@ pub async fn github_restore_sessions(
     );
 
     Ok(GitHubRestoreResult {
+        commands: payload.commands,
         sessions: decrypted,
         custom_groups: payload.custom_groups,
         updated_at: payload.updated_at,

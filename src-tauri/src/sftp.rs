@@ -1,8 +1,9 @@
 use crate::ftp::FtpState;
 use crate::mtime;
+use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState, SftpPool};
+use crate::transfer::{checkpoint, verify_prefix, Progress, Transfer};
 use base64::Engine;
 use ring::digest::{Context, SHA256};
-use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState, SftpPool};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
 use serde::Serialize;
@@ -12,44 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
 use uuid::Uuid;
-
-fn glob_match_ci(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let (mut star_idx, mut match_idx) = (None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_idx = Some(pi);
-            match_idx = ti;
-            pi += 1;
-        } else if let Some(si) = star_idx {
-            pi = si + 1;
-            match_idx += 1;
-            ti = match_idx;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-pub fn matches_exclude_pattern(name: &str, patterns: &[String]) -> bool {
-    patterns
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .any(|pat| glob_match_ci(pat, name))
-}
 
 pub fn sanitize_windows_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
@@ -104,7 +68,10 @@ pub struct TransferProgress {
     pub error: Option<String>,
 }
 
-async fn get_connection(state: &State<'_, AppState>, tab_id: &str) -> Result<Arc<ActiveConnection>, String> {
+async fn get_connection(
+    state: &State<'_, AppState>,
+    tab_id: &str,
+) -> Result<Arc<ActiveConnection>, String> {
     state
         .connections
         .lock()
@@ -180,7 +147,7 @@ async fn get_or_open_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSession>, S
         }
         Err(_) => {
             // Underlying SSH transport may have been dropped (e.g., JumpServer idle timeout); reconnect transparently
-            let new_handle = Arc::new(establish_ssh_handle(&conn.config).await?);
+            let new_handle = Arc::new(establish_ssh_handle(&conn.config, &conn.auth).await?);
             *conn.handle.lock().await = new_handle.clone();
             guard.clear();
             open_sftp_on_handle(&new_handle).await?
@@ -240,9 +207,7 @@ fn sort_entries(entries: &mut [FileEntry]) {
 }
 
 fn is_clean_abs_path(p: &str) -> bool {
-    p.starts_with('/')
-        && !p.contains("//")
-        && !p.split('/').any(|seg| seg == "." || seg == "..")
+    p.starts_with('/') && !p.contains("//") && !p.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 async fn list_with_sftp(sftp: &SftpSession, path: &str) -> Result<DirListing, String> {
@@ -308,14 +273,18 @@ impl ComparisonData {
         match self {
             Self::Digest(hash) => hash.update(bytes),
             // Drain a changed FTP file without buffering more than the preview limit.
-            Self::Text(data) if data.len() + bytes.len() <= MAX_DIFF_TEXT => data.extend_from_slice(bytes),
+            Self::Text(data) if data.len() + bytes.len() <= MAX_DIFF_TEXT => {
+                data.extend_from_slice(bytes)
+            }
             Self::Text(_) => {}
         }
     }
 
     fn finish(self) -> Result<String, String> {
         match self {
-            Self::Digest(hash) => Ok(base64::engine::general_purpose::STANDARD.encode(hash.finish().as_ref())),
+            Self::Digest(hash) => {
+                Ok(base64::engine::general_purpose::STANDARD.encode(hash.finish().as_ref()))
+            }
             Self::Text(data) if data.contains(&0) => Err("二进制文件不支持文本对比".into()),
             Self::Text(data) => String::from_utf8(data).map_err(|_| "仅支持 UTF-8 文本文件".into()),
         }
@@ -361,7 +330,9 @@ pub async fn read_comparison_file(
     };
     let (data, size) = match protocol.as_str() {
         "local" => {
-            let file = tokio::fs::File::open(&path).await.map_err(|e| e.to_string())?;
+            let file = tokio::fs::File::open(&path)
+                .await
+                .map_err(|e| e.to_string())?;
             read_comparison_stream(file, data).await?
         }
         "sftp" => {
@@ -377,21 +348,25 @@ pub async fn read_comparison_file(
             let conn = crate::ftp::get_ftp(&ftp_state, &tab_id)?;
             tokio::task::spawn_blocking(move || {
                 let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
-                let size = stream.retr(&path, |reader| {
-                    let mut size = 0;
-                    let mut buf = vec![0; 64 * 1024];
-                    loop {
-                        let n = std::io::Read::read(reader, &mut buf)
-                            .map_err(suppaftp::FtpError::ConnectionError)?;
-                        if n == 0 {
-                            return Ok(size);
+                let size = stream
+                    .retr(&path, |reader| {
+                        let mut size = 0;
+                        let mut buf = vec![0; 64 * 1024];
+                        loop {
+                            let n = std::io::Read::read(reader, &mut buf)
+                                .map_err(suppaftp::FtpError::ConnectionError)?;
+                            if n == 0 {
+                                return Ok(size);
+                            }
+                            data.push(&buf[..n]);
+                            size += n as u64;
                         }
-                        data.push(&buf[..n]);
-                        size += n as u64;
-                    }
-                }).map_err(|e| e.to_string())?;
+                    })
+                    .map_err(|e| e.to_string())?;
                 Ok::<_, String>((data, size))
-            }).await.map_err(|e| e.to_string())??
+            })
+            .await
+            .map_err(|e| e.to_string())??
         }
         _ => return Err("未知文件来源".to_string()),
     };
@@ -496,22 +471,54 @@ pub async fn sftp_delete(
 }
 
 // An explicit replacement must never preserve bytes from the old file.
-pub(crate) fn resume_offset(existing: u64, total: u64, overwrite: bool) -> u64 {
-    if !overwrite && existing < total { existing } else { 0 }
+pub(crate) fn resume_offset(existing: u64, total: u64, overwrite: bool) -> Result<u64, String> {
+    if overwrite {
+        return Ok(0);
+    }
+    if existing == 0 || existing >= total {
+        return Err("断点位置已变化或无法核实大小，请重新选择传输方式".into());
+    }
+    Ok(existing)
 }
 
 #[test]
-fn explicit_overwrite_disables_resume() {
-    assert_eq!(resume_offset(3, 10, true), 0);
-    assert_eq!(resume_offset(3, 10, false), 3);
-    assert_eq!(resume_offset(10, 10, false), 0);
-    assert_eq!(resume_offset(10, 3, false), 0);
+fn resume_requires_a_partial_target() {
+    assert_eq!(resume_offset(3, 10, true), Ok(0));
+    assert_eq!(resume_offset(3, 10, false), Ok(3));
+    assert!(resume_offset(10, 10, false).is_err());
+    assert!(resume_offset(10, 3, false).is_err());
+    assert!(resume_offset(0, 10, false).is_err());
+}
+
+async fn copy_stream(
+    src: &mut (impl tokio::io::AsyncRead + Unpin),
+    dst: &mut (impl tokio::io::AsyncWrite + Unpin),
+    tab: &Transfer,
+    mut count: u64,
+    total: u64,
+    progress: &mut Progress<'_>,
+) -> Result<(), String> {
+    let mut buf = vec![0; 65536];
+    loop {
+        checkpoint(tab).await?;
+        let n = src.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
+        count += n as u64;
+        progress.update(count);
+    }
+    if total != 0 && count != total {
+        return Err("源文件长度变化，传输未完成".into());
+    }
+    Ok(())
 }
 
 async fn upload_single_sftp(
     app: &AppHandle,
     sftp: &SftpSession,
-    tab_id: &str,
+    transfer: &Transfer,
     local_path: &Path,
     remote_path: &str,
     overwrite: bool,
@@ -519,26 +526,29 @@ async fn upload_single_sftp(
     let mut local_file = tokio::fs::File::open(local_path)
         .await
         .map_err(|e| format!("打开本地文件失败: {e}"))?;
+    checkpoint(transfer).await?;
     let source = local_file.metadata().await.ok();
     let total = source.as_ref().map(|m| m.len()).unwrap_or(0);
     let modified = source.and_then(|m| m.modified().ok());
 
-    // Default breakpoint resume: resume when 0 < remote_size < total
+    checkpoint(transfer).await?;
     let remote_size = sftp
         .metadata(remote_path)
         .await
         .ok()
         .and_then(|m| m.size)
         .unwrap_or(0);
-    let resume_offset = resume_offset(remote_size, total, overwrite);
+    let resume_offset = resume_offset(remote_size, total, overwrite)?;
 
     let mut remote_file = if resume_offset > 0 {
+        let existing = sftp.open(remote_path).await.map_err(|e| e.to_string())?;
+        verify_prefix(&mut local_file, existing, resume_offset, transfer).await?;
         local_file
             .seek(SeekFrom::Start(resume_offset))
             .await
             .map_err(|e| format!("定位本地文件断点失败: {e}"))?;
         let mut rf = sftp
-            .open_with_flags(remote_path, OpenFlags::WRITE | OpenFlags::CREATE)
+            .open_with_flags(remote_path, OpenFlags::WRITE)
             .await
             .map_err(|e| format!("打开远程断点文件失败: {e}"))?;
         rf.seek(SeekFrom::Start(resume_offset))
@@ -546,80 +556,49 @@ async fn upload_single_sftp(
             .map_err(|e| format!("定位远程文件断点失败: {e}"))?;
         rf
     } else {
-        sftp.create(remote_path)
-            .await
-            .map_err(|e| format!("创建远程文件失败: {e}"))?
+        sftp.open_with_flags(
+            remote_path,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+        )
+        .await
+        .map_err(|e| format!("创建远程文件失败: {e}"))?
     };
 
-    let transfer_id = Uuid::new_v4().to_string();
-    let base_name = local_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let file_name = if resume_offset > 0 {
-        format!("{base_name} (续传)")
-    } else {
-        base_name.to_string()
-    };
-
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut transferred = resume_offset;
-
-    loop {
-        let n = local_file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("读取本地文件失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        remote_file
-            .write_all(&buf[..n])
-            .await
-            .map_err(|e| format!("写入远程文件失败: {e}"))?;
-        transferred += n as u64;
-        let _ = app.emit(
-            "sftp:progress",
-            TransferProgress {
-                transfer_id: transfer_id.clone(),
-                tab_id: tab_id.to_string(),
-                direction: "upload".to_string(),
-                file_name: file_name.clone(),
-                transferred,
-                total,
-                done: false,
-                error: None,
-            },
-        );
-    }
-
-    mtime::finish_sftp(sftp, remote_file, remote_path, modified).await?;
-    let _ = app.emit(
-        "sftp:progress",
-        TransferProgress {
-            transfer_id,
-            tab_id: tab_id.to_string(),
-            direction: "upload".to_string(),
-            file_name,
-            transferred,
-            total,
-            done: true,
-            error: None,
-        },
+    let mut progress = Progress::new(
+        app,
+        transfer,
+        "upload",
+        &local_path.to_string_lossy(),
+        total,
     );
-    Ok(())
+    let result = async {
+        copy_stream(
+            &mut local_file,
+            &mut remote_file,
+            transfer,
+            resume_offset,
+            total,
+            &mut progress,
+        )
+        .await?;
+        mtime::finish_sftp(sftp, remote_file, remote_path, modified).await
+    }
+    .await;
+    progress.finish(result)
 }
 
 async fn download_single_sftp(
     app: &AppHandle,
     sftp: &SftpSession,
-    tab_id: &str,
+    transfer: &Transfer,
     remote_path: &str,
     local_path: &Path,
     overwrite: bool,
 ) -> Result<(), String> {
+    checkpoint(transfer).await?;
     let local_path = sanitize_local_target(local_path);
     let local_path = local_path.as_path();
+    checkpoint(transfer).await?;
     let source = sftp.metadata(remote_path).await.ok();
     let total = source.as_ref().and_then(|m| m.size).unwrap_or(0);
     let modified = source.and_then(|m| m.modified().ok());
@@ -629,7 +608,7 @@ async fn download_single_sftp(
         .ok()
         .map(|m| m.len())
         .unwrap_or(0);
-    let resume_offset = resume_offset(local_size, total, overwrite);
+    let resume_offset = resume_offset(local_size, total, overwrite)?;
 
     let mut remote_file = sftp
         .open(remote_path)
@@ -637,6 +616,10 @@ async fn download_single_sftp(
         .map_err(|e| format!("打开远程文件失败: {e}"))?;
 
     let mut local_file = if resume_offset > 0 {
+        let existing = tokio::fs::File::open(local_path)
+            .await
+            .map_err(|e| e.to_string())?;
+        verify_prefix(&mut remote_file, existing, resume_offset, transfer).await?;
         remote_file
             .seek(SeekFrom::Start(resume_offset))
             .await
@@ -651,65 +634,26 @@ async fn download_single_sftp(
             .map_err(|e| format!("定位本地文件断点失败: {e}"))?;
         lf
     } else {
-        tokio::fs::File::create(local_path)
+        tokio::fs::File::create_new(local_path)
             .await
             .map_err(|e| format!("创建本地文件失败: {e}"))?
     };
 
-    let transfer_id = Uuid::new_v4().to_string();
-    let base_name = remote_path.rsplit('/').next().unwrap_or(remote_path);
-    let file_name = if resume_offset > 0 {
-        format!("{base_name} (续传)")
-    } else {
-        base_name.to_string()
-    };
-
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut transferred = resume_offset;
-
-    loop {
-        let n = remote_file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("读取远程文件失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        local_file
-            .write_all(&buf[..n])
-            .await
-            .map_err(|e| format!("写入本地文件失败: {e}"))?;
-        transferred += n as u64;
-        let _ = app.emit(
-            "sftp:progress",
-            TransferProgress {
-                transfer_id: transfer_id.clone(),
-                tab_id: tab_id.to_string(),
-                direction: "download".to_string(),
-                file_name: file_name.clone(),
-                transferred,
-                total,
-                done: false,
-                error: None,
-            },
-        );
-    }
-
-    mtime::finish_local(local_file, modified).await?;
-    let _ = app.emit(
-        "sftp:progress",
-        TransferProgress {
-            transfer_id,
-            tab_id: tab_id.to_string(),
-            direction: "download".to_string(),
-            file_name,
-            transferred,
+    let mut progress = Progress::new(app, transfer, "download", remote_path, total);
+    let result = async {
+        copy_stream(
+            &mut remote_file,
+            &mut local_file,
+            transfer,
+            resume_offset,
             total,
-            done: true,
-            error: None,
-        },
-    );
-    Ok(())
+            &mut progress,
+        )
+        .await?;
+        mtime::finish_local(local_file, modified).await
+    }
+    .await;
+    progress.finish(result)
 }
 
 #[tauri::command]
@@ -717,17 +661,36 @@ pub async fn sftp_upload(
     app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
+    transfer_id: Option<String>,
     local_path: String,
     remote_path: String,
     overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_connection(&state, &tab_id).await?;
+    let transfer = Transfer::new(tab_id, transfer_id);
     let sftp = get_or_open_sftp(&conn).await?;
-    match upload_single_sftp(&app, &sftp, &tab_id, Path::new(&local_path), &remote_path, overwrite.unwrap_or(false)).await {
+    match upload_single_sftp(
+        &app,
+        &sftp,
+        &transfer,
+        Path::new(&local_path),
+        &remote_path,
+        overwrite.unwrap_or(false),
+    )
+    .await
+    {
         Ok(()) => Ok(()),
         Err(err) if is_session_closed_err(&err) => {
             let fresh = reset_and_reopen_sftp(&conn).await?;
-            upload_single_sftp(&app, &fresh, &tab_id, Path::new(&local_path), &remote_path, overwrite.unwrap_or(false)).await
+            upload_single_sftp(
+                &app,
+                &fresh,
+                &transfer,
+                Path::new(&local_path),
+                &remote_path,
+                overwrite.unwrap_or(false),
+            )
+            .await
         }
         Err(err) => Err(err),
     }
@@ -738,168 +701,87 @@ pub async fn sftp_download(
     app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
+    transfer_id: Option<String>,
     remote_path: String,
     local_path: String,
     overwrite: Option<bool>,
 ) -> Result<(), String> {
     let conn = get_connection(&state, &tab_id).await?;
+    let transfer = Transfer::new(tab_id, transfer_id);
     let sftp = get_or_open_sftp(&conn).await?;
-    match download_single_sftp(&app, &sftp, &tab_id, &remote_path, Path::new(&local_path), overwrite.unwrap_or(false)).await {
+    match download_single_sftp(
+        &app,
+        &sftp,
+        &transfer,
+        &remote_path,
+        Path::new(&local_path),
+        overwrite.unwrap_or(false),
+    )
+    .await
+    {
         Ok(()) => Ok(()),
         Err(err) if is_session_closed_err(&err) => {
             let fresh = reset_and_reopen_sftp(&conn).await?;
-            download_single_sftp(&app, &fresh, &tab_id, &remote_path, Path::new(&local_path), overwrite.unwrap_or(false)).await
+            download_single_sftp(
+                &app,
+                &fresh,
+                &transfer,
+                &remote_path,
+                Path::new(&local_path),
+                overwrite.unwrap_or(false),
+            )
+            .await
         }
         Err(err) => Err(err),
     }
 }
 
 #[tauri::command]
-pub async fn sftp_upload_dir(
-    app: AppHandle,
+pub async fn remote_chmod(
     state: State<'_, AppState>,
+    ftp: State<'_, FtpState>,
     tab_id: String,
-    local_dir: String,
-    remote_dir: String,
-    concurrency: Option<usize>,
-    exclude_patterns: Option<Vec<String>>,
+    path: String,
+    mode: u32,
+    is_ftp: bool,
 ) -> Result<(), String> {
+    if mode > 0o777 || path.contains(['\r', '\n']) {
+        return Err("权限或路径无效".into());
+    }
+    if is_ftp {
+        let conn = crate::ftp::get_ftp(&ftp, &tab_id)?;
+        return tokio::task::spawn_blocking(move || {
+            conn.lock()
+                .map_err(|_| "FTP 锁异常")?
+                .site(format!("CHMOD {mode:03o} {path}"))
+                .map(|_| ())
+                .map_err(|e| format!("FTP 服务器拒绝 SITE CHMOD: {e}"))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     let conn = get_connection(&state, &tab_id).await?;
-    let mut sftp = get_or_open_sftp(&conn).await?;
-    let patterns = exclude_patterns.unwrap_or_default();
-    let limit = concurrency.unwrap_or(3).clamp(1, 6);
-
-    let mut files: Vec<(PathBuf, String, String)> = Vec::new();
-    let mut stack = vec![(PathBuf::from(&local_dir), remote_dir)];
-    while let Some((cur_local, cur_remote)) = stack.pop() {
-        if let Err(e) = sftp.create_dir(&cur_remote).await {
-            if is_session_closed_err(&e.to_string()) {
-                sftp = reset_and_reopen_sftp(&conn).await?;
-                let _ = sftp.create_dir(&cur_remote).await;
-            }
-        }
-        let read_dir = std::fs::read_dir(&cur_local)
-            .map_err(|e| format!("读取本地目录失败 ({}): {e}", cur_local.display()))?;
-        for item in read_dir.flatten() {
-            let name = item.file_name().to_string_lossy().to_string();
-            if matches_exclude_pattern(&name, &patterns) {
-                continue;
-            }
-            let child_local = item.path();
-            let child_remote = join_remote_path(&cur_remote, &name);
-            let Ok(meta) = item.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push((child_local, child_remote));
-            } else {
-                files.push((child_local, child_remote, cur_remote.clone()));
-            }
-        }
+    let sftp = get_or_open_sftp(&conn).await?;
+    let meta = sftp
+        .symlink_metadata(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if meta.is_symlink() {
+        return Err("不修改符号链接权限".into());
     }
-
-    let sem = Arc::new(Semaphore::new(limit));
-    let mut join_set = JoinSet::new();
-    for (child_local, child_remote, parent_remote) in files {
-        let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-        let app_c = app.clone();
-        let conn_c = conn.clone();
-        let tab_c = tab_id.clone();
-        join_set.spawn(async move {
-            let _permit = permit;
-            let sftp = get_or_open_sftp(&conn_c).await?;
-            match upload_single_sftp(&app_c, &sftp, &tab_c, &child_local, &child_remote, false).await {
-                Ok(()) => Ok(()),
-                Err(err) if is_session_closed_err(&err) => {
-                    let fresh = reset_and_reopen_sftp(&conn_c).await?;
-                    let _ = fresh.create_dir(&parent_remote).await;
-                    upload_single_sftp(&app_c, &fresh, &tab_c, &child_local, &child_remote, false).await
-                }
-                Err(err) => Err(err),
-            }
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        res.map_err(|e| format!("并发上传任务异常: {e}"))??;
-    }
-    Ok(())
+    sftp.set_metadata(
+        path,
+        russh_sftp::protocol::FileAttributes {
+            permissions: Some(mode),
+            ..russh_sftp::protocol::FileAttributes::empty()
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn sftp_download_dir(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    tab_id: String,
-    remote_dir: String,
-    local_dir: String,
-    concurrency: Option<usize>,
-    exclude_patterns: Option<Vec<String>>,
-) -> Result<(), String> {
-    let conn = get_connection(&state, &tab_id).await?;
-    let mut sftp = get_or_open_sftp(&conn).await?;
-    let patterns = exclude_patterns.unwrap_or_default();
-    let limit = concurrency.unwrap_or(3).clamp(1, 6);
-
-    let mut files: Vec<(String, PathBuf)> = Vec::new();
-    let mut stack = vec![(remote_dir, PathBuf::from(&local_dir))];
-    while let Some((cur_remote, cur_local)) = stack.pop() {
-        std::fs::create_dir_all(&cur_local)
-            .map_err(|e| format!("创建本地目录失败 ({}): {e}", cur_local.display()))?;
-        let dir = match sftp.read_dir(&cur_remote).await {
-            Ok(d) => d,
-            Err(e) if is_session_closed_err(&e.to_string()) => {
-                sftp = reset_and_reopen_sftp(&conn).await?;
-                sftp.read_dir(&cur_remote)
-                    .await
-                    .map_err(|e2| format!("读取远程目录失败 ({cur_remote}): {e2}"))?
-            }
-            Err(e) => return Err(format!("读取远程目录失败 ({cur_remote}): {e}")),
-        };
-        for entry in dir {
-            let name = entry.file_name();
-            if name == "." || name == ".." || matches_exclude_pattern(&name, &patterns) {
-                continue;
-            }
-            let child_remote = join_remote_path(&cur_remote, &name);
-            let child_local = cur_local.join(sanitize_windows_filename(&name));
-            if entry.file_type().is_dir() {
-                stack.push((child_remote, child_local));
-            } else {
-                files.push((child_remote, child_local));
-            }
-        }
-    }
-
-    let sem = Arc::new(Semaphore::new(limit));
-    let mut join_set = JoinSet::new();
-    for (child_remote, child_local) in files {
-        let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-        let app_c = app.clone();
-        let conn_c = conn.clone();
-        let tab_c = tab_id.clone();
-        join_set.spawn(async move {
-            let _permit = permit;
-            let sftp = get_or_open_sftp(&conn_c).await?;
-            match download_single_sftp(&app_c, &sftp, &tab_c, &child_remote, &child_local, false).await {
-                Ok(()) => Ok(()),
-                Err(err) if is_session_closed_err(&err) => {
-                    let fresh = reset_and_reopen_sftp(&conn_c).await?;
-                    download_single_sftp(&app_c, &fresh, &tab_c, &child_remote, &child_local, false).await
-                }
-                Err(err) => Err(err),
-            }
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        res.map_err(|e| format!("并发下载任务异常: {e}"))??;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn open_in_notepad(
+pub async fn open_in_editor(
     app: AppHandle,
     ssh_state: State<'_, AppState>,
     ftp_state: State<'_, FtpState>,
@@ -907,16 +789,34 @@ pub async fn open_in_notepad(
     side: String,
     protocol: String,
     file_path: String,
+    editor: Option<String>,
 ) -> Result<(), String> {
-    if side == "local" {
-        std::process::Command::new("notepad.exe")
-            .arg(&file_path)
+    if let Some(path) = &editor {
+        let exe = Path::new(path);
+        if !exe.is_absolute() || !exe.is_file() || !path.to_ascii_lowercase().ends_with(".exe") {
+            return Err("请选择有效的编辑器程序".into());
+        }
+    }
+    let editor = editor.unwrap_or_else(|| "notepad.exe".into());
+    let launch = |path: &Path| {
+        let mut command = std::process::Command::new(&editor);
+        if editor.to_ascii_lowercase().ends_with("code.exe") {
+            command.arg("--wait");
+        }
+        if editor.to_ascii_lowercase().ends_with("notepad++.exe") {
+            command.arg("-multiInst");
+        }
+        command
+            .arg(path)
             .spawn()
-            .map_err(|e| format!("启动记事本失败: {e}"))?;
+            .map_err(|e| format!("启动编辑器失败: {e}"))
+    };
+    if side == "local" {
+        launch(Path::new(&file_path))?;
         return Ok(());
     }
 
-    // Remote file: download to temp dir, open in Notepad, auto-sync back on save
+    // Isolate editor instances, including files with identical names in different directories.
     let file_name = file_path
         .rsplit('/')
         .next()
@@ -924,13 +824,11 @@ pub async fn open_in_notepad(
         .unwrap_or("remote_file.txt")
         .to_string();
 
-    let safe_tab: String = tab_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let temp_dir = std::env::temp_dir().join("shellx_edit").join(safe_tab);
+    let temp_dir = std::env::temp_dir()
+        .join("shellx_edit")
+        .join(Uuid::new_v4().to_string());
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
-    let temp_path = temp_dir.join(&file_name);
+    let temp_path = temp_dir.join(sanitize_windows_filename(&file_name));
 
     if protocol == "ftp" {
         let conn = ftp_state
@@ -944,15 +842,14 @@ pub async fn open_in_notepad(
         let tp = temp_path.clone();
         tokio::task::spawn_blocking(move || {
             let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常".to_string())?;
-            let mut data = Vec::new();
+            let mut file = std::fs::File::create(tp).map_err(|e| e.to_string())?;
             stream
                 .retr(&rp, |reader| {
-                    std::io::Read::read_to_end(reader, &mut data)
-                        .map_err(suppaftp::FtpError::ConnectionError)?;
-                    Ok(())
+                    std::io::copy(reader, &mut file)
+                        .map(|_| ())
+                        .map_err(suppaftp::FtpError::ConnectionError)
                 })
-                .map_err(|e| format!("拉取远程 FTP 文件失败: {e}"))?;
-            std::fs::write(&tp, &data).map_err(|e| format!("写入临时文件失败: {e}"))
+                .map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| format!("拉取任务异常: {e}"))??;
@@ -963,20 +860,19 @@ pub async fn open_in_notepad(
             .open(&file_path)
             .await
             .map_err(|e| format!("打开远程文件失败: {e}"))?;
-        let mut data = Vec::new();
-        rf.read_to_end(&mut data)
+        let mut file = tokio::fs::File::create_new(&temp_path)
             .await
-            .map_err(|e| format!("读取远程文件失败: {e}"))?;
-        tokio::fs::write(&temp_path, &data)
+            .map_err(|e| e.to_string())?;
+        tokio::io::copy(&mut rf, &mut file)
             .await
-            .map_err(|e| format!("写入临时文件失败: {e}"))?;
+            .map_err(|e| e.to_string())?;
+        file.flush().await.map_err(|e| e.to_string())?;
     }
 
-    let mut last_mtime = std::fs::metadata(&temp_path).ok().and_then(|m| m.modified().ok());
-    let mut child = std::process::Command::new("notepad.exe")
-        .arg(&temp_path)
-        .spawn()
-        .map_err(|e| format!("启动记事本失败: {e}"))?;
+    let mut last_mtime = std::fs::metadata(&temp_path)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let mut child = launch(&temp_path)?;
 
     let ssh_conns = ssh_state.connections.clone();
     let ftp_conns = ftp_state.connections.clone();
@@ -985,7 +881,9 @@ pub async fn open_in_notepad(
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
             let exited = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
-            let cur_mtime = std::fs::metadata(&temp_path).ok().and_then(|m| m.modified().ok());
+            let cur_mtime = std::fs::metadata(&temp_path)
+                .ok()
+                .and_then(|m| m.modified().ok());
 
             if cur_mtime.is_some() && cur_mtime != last_mtime {
                 last_mtime = cur_mtime;
@@ -1010,30 +908,31 @@ pub async fn open_in_notepad(
                 } else {
                     let conn_opt = ssh_conns.lock().await.get(&tab_id).cloned();
                     if let Some(conn) = conn_opt {
-                        match get_or_open_sftp(&conn).await {
-                            Ok(sftp) => match tokio::fs::read(&temp_path).await {
-                                Ok(bytes) => {
-                                    let len = bytes.len() as u64;
-                                    match sftp.create(&file_path).await {
-                                        Ok(mut rf) => match rf.write_all(&bytes).await {
-                                            Ok(_) => {
-                                                mtime::finish_sftp(&sftp, rf, &file_path, cur_mtime)
-                                                    .await.map(|()| len)
-                                            }
-                                            Err(e) => Err(e.to_string()),
-                                        },
-                                        Err(e) => Err(e.to_string()),
-                                    }
-                                }
-                                Err(e) => Err(e.to_string()),
-                            },
-                            Err(e) => Err(e),
+                        async {
+                            let sftp = get_or_open_sftp(&conn).await?;
+                            let mut local = tokio::fs::File::open(&temp_path)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let mut remote =
+                                sftp.create(&file_path).await.map_err(|e| e.to_string())?;
+                            let len = tokio::io::copy(&mut local, &mut remote)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            mtime::finish_sftp(&sftp, remote, &file_path, cur_mtime).await?;
+                            Ok(len)
                         }
+                        .await
                     } else {
                         Err("SSH 连接已断开".to_string())
                     }
                 };
 
+                if let Err(err) = &sync_res {
+                    let _ = app.emit(
+                        "editor:error",
+                        format!("回传失败：{err}。本地副本位于 {}", temp_path.display()),
+                    );
+                }
                 if let Ok(len) = sync_res {
                     let _ = app.emit(
                         "sftp:progress",
@@ -1114,7 +1013,8 @@ pub fn local_mkdir(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn local_rename(old_path: String, new_path: String) -> Result<(), String> {
-    std::fs::rename(old_path.trim(), new_path.trim()).map_err(|e| format!("重命名本地文件失败: {e}"))
+    std::fs::rename(old_path.trim(), new_path.trim())
+        .map_err(|e| format!("重命名本地文件失败: {e}"))
 }
 
 #[tauri::command]
@@ -1129,10 +1029,11 @@ pub fn local_delete(path: String, is_dir: bool) -> Result<(), String> {
 async fn copy_single_sftp(
     app: &AppHandle,
     sftp: &SftpSession,
-    tab_id: &str,
+    transfer: &Transfer,
     src_path: &str,
     dst_path: &str,
 ) -> Result<(), String> {
+    checkpoint(transfer).await?;
     let source = sftp.metadata(src_path).await.ok();
     let total = source.as_ref().and_then(|m| m.size).unwrap_or(0);
     let modified = source.and_then(|m| m.modified().ok());
@@ -1142,64 +1043,28 @@ async fn copy_single_sftp(
         .await
         .map_err(|e| format!("打开远程源文件失败: {e}"))?;
     let mut dst_file = sftp
-        .create(dst_path)
+        .open_with_flags(
+            dst_path,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+        )
         .await
         .map_err(|e| format!("创建远程目标文件失败: {e}"))?;
 
-    let transfer_id = Uuid::new_v4().to_string();
-    let file_name = src_path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("file")
-        .to_string();
-
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut transferred = 0u64;
-
-    loop {
-        let n = src_file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("读取远程源文件失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        dst_file
-            .write_all(&buf[..n])
-            .await
-            .map_err(|e| format!("写入远程目标文件失败: {e}"))?;
-        transferred += n as u64;
-        let _ = app.emit(
-            "sftp:progress",
-            TransferProgress {
-                transfer_id: transfer_id.clone(),
-                tab_id: tab_id.to_string(),
-                direction: "upload".to_string(),
-                file_name: file_name.clone(),
-                transferred,
-                total,
-                done: false,
-                error: None,
-            },
-        );
-    }
-
-    mtime::finish_sftp(sftp, dst_file, dst_path, modified).await?;
-    let _ = app.emit(
-        "sftp:progress",
-        TransferProgress {
-            transfer_id,
-            tab_id: tab_id.to_string(),
-            direction: "upload".to_string(),
-            file_name,
-            transferred,
+    let mut progress = Progress::new(app, transfer, "upload", src_path, total);
+    let result = async {
+        copy_stream(
+            &mut src_file,
+            &mut dst_file,
+            transfer,
+            0,
             total,
-            done: true,
-            error: None,
-        },
-    );
-    Ok(())
+            &mut progress,
+        )
+        .await?;
+        mtime::finish_sftp(sftp, dst_file, dst_path, modified).await
+    }
+    .await;
+    progress.finish(result)
 }
 
 #[tauri::command]
@@ -1207,102 +1072,26 @@ pub async fn sftp_copy(
     app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
+    transfer_id: Option<String>,
     src_path: String,
     dst_path: String,
-    is_dir: bool,
-    concurrency: Option<usize>,
-    exclude_patterns: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let src_trim = src_path.trim().trim_end_matches('/');
-    let dst_trim = dst_path.trim().trim_end_matches('/');
-    if src_trim == dst_trim || (is_dir && dst_trim.starts_with(&format!("{src_trim}/"))) {
-        return Err("目标路径不能与源路径相同或是其子目录".to_string());
+    if src_path == dst_path {
+        return Err("目标与源路径相同".into());
     }
-
     let conn = get_connection(&state, &tab_id).await?;
-    let mut sftp = get_or_open_sftp(&conn).await?;
-
-    if !is_dir {
-        return match copy_single_sftp(&app, &sftp, &tab_id, &src_path, &dst_path).await {
-            Ok(()) => Ok(()),
-            Err(err) if is_session_closed_err(&err) => {
-                let fresh = reset_and_reopen_sftp(&conn).await?;
-                copy_single_sftp(&app, &fresh, &tab_id, &src_path, &dst_path).await
-            }
-            Err(err) => Err(err),
-        };
-    }
-
-    let patterns = exclude_patterns.unwrap_or_default();
-    let limit = concurrency.unwrap_or(3).clamp(1, 6);
-    let mut files: Vec<(String, String, String)> = Vec::new();
-    let mut stack = vec![(src_path, dst_path)];
-    while let Some((cur_src, cur_dst)) = stack.pop() {
-        if let Err(e) = sftp.create_dir(&cur_dst).await {
-            if is_session_closed_err(&e.to_string()) {
-                sftp = reset_and_reopen_sftp(&conn).await?;
-                let _ = sftp.create_dir(&cur_dst).await;
-            }
-        }
-        let dir = match sftp.read_dir(&cur_src).await {
-            Ok(d) => d,
-            Err(e) if is_session_closed_err(&e.to_string()) => {
-                sftp = reset_and_reopen_sftp(&conn).await?;
-                sftp.read_dir(&cur_src)
-                    .await
-                    .map_err(|e2| format!("读取远程目录失败 ({cur_src}): {e2}"))?
-            }
-            Err(e) => return Err(format!("读取远程目录失败 ({cur_src}): {e}")),
-        };
-        for entry in dir {
-            let name = entry.file_name();
-            if name == "." || name == ".." || matches_exclude_pattern(&name, &patterns) {
-                continue;
-            }
-            let child_src = join_remote_path(&cur_src, &name);
-            let child_dst = join_remote_path(&cur_dst, &name);
-            if entry.file_type().is_dir() {
-                stack.push((child_src, child_dst));
-            } else {
-                files.push((child_src, child_dst, cur_dst.clone()));
-            }
-        }
-    }
-
-    let sem = Arc::new(Semaphore::new(limit));
-    let mut join_set = JoinSet::new();
-    for (child_src, child_dst, parent_dst) in files {
-        let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-        let app_c = app.clone();
-        let conn_c = conn.clone();
-        let tab_c = tab_id.clone();
-        join_set.spawn(async move {
-            let _permit = permit;
-            let sftp = get_or_open_sftp(&conn_c).await?;
-            match copy_single_sftp(&app_c, &sftp, &tab_c, &child_src, &child_dst).await {
-                Ok(()) => Ok(()),
-                Err(err) if is_session_closed_err(&err) => {
-                    let fresh = reset_and_reopen_sftp(&conn_c).await?;
-                    let _ = fresh.create_dir(&parent_dst).await;
-                    copy_single_sftp(&app_c, &fresh, &tab_c, &child_src, &child_dst).await
-                }
-                Err(err) => Err(err),
-            }
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        res.map_err(|e| format!("并发复制任务异常: {e}"))??;
-    }
-    Ok(())
+    let transfer = Transfer::new(tab_id, transfer_id);
+    let sftp = get_or_open_sftp(&conn).await?;
+    copy_single_sftp(&app, &sftp, &transfer, &src_path, &dst_path).await
 }
 
 async fn copy_single_local(
     app: &AppHandle,
-    tab_id: &str,
+    transfer: &Transfer,
     src_path: &Path,
     dst_path: &Path,
 ) -> Result<(), String> {
+    checkpoint(transfer).await?;
     let source = tokio::fs::metadata(src_path)
         .await
         .map_err(|e| format!("读取本地源文件信息失败: {e}"))?;
@@ -1312,129 +1101,46 @@ async fn copy_single_local(
     let mut src_file = tokio::fs::File::open(src_path)
         .await
         .map_err(|e| format!("打开本地源文件失败: {e}"))?;
-    let mut dst_file = tokio::fs::File::create(dst_path)
+    let mut dst_file = tokio::fs::File::create_new(dst_path)
         .await
         .map_err(|e| format!("创建本地目标文件失败: {e}"))?;
 
-    let transfer_id = Uuid::new_v4().to_string();
-    let file_name = src_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file")
-        .to_string();
-
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut transferred = 0u64;
-
-    loop {
-        let n = src_file
-            .read(&mut buf)
-            .await
-            .map_err(|e| format!("读取本地源文件失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        dst_file
-            .write_all(&buf[..n])
-            .await
-            .map_err(|e| format!("写入本地目标文件失败: {e}"))?;
-        transferred += n as u64;
-        let _ = app.emit(
-            "sftp:progress",
-            TransferProgress {
-                transfer_id: transfer_id.clone(),
-                tab_id: tab_id.to_string(),
-                direction: "upload".to_string(),
-                file_name: file_name.clone(),
-                transferred,
-                total,
-                done: false,
-                error: None,
-            },
-        );
-    }
-
-    mtime::finish_local(dst_file, modified).await?;
-    let _ = app.emit(
-        "sftp:progress",
-        TransferProgress {
-            transfer_id,
-            tab_id: tab_id.to_string(),
-            direction: "upload".to_string(),
-            file_name,
-            transferred,
-            total,
-            done: true,
-            error: None,
-        },
+    let mut progress = Progress::new(
+        app,
+        transfer,
+        "download",
+        &src_path.to_string_lossy(),
+        total,
     );
-    Ok(())
+    let result = async {
+        copy_stream(
+            &mut src_file,
+            &mut dst_file,
+            transfer,
+            0,
+            total,
+            &mut progress,
+        )
+        .await?;
+        mtime::finish_local(dst_file, modified).await
+    }
+    .await;
+    progress.finish(result)
 }
 
 #[tauri::command]
 pub async fn local_copy(
     app: AppHandle,
     tab_id: String,
+    transfer_id: Option<String>,
     src_path: String,
     dst_path: String,
-    is_dir: bool,
-    concurrency: Option<usize>,
-    exclude_patterns: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let src_norm = src_path.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    let dst_norm = dst_path.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    if src_norm == dst_norm || (is_dir && dst_norm.starts_with(&format!("{src_norm}\\"))) {
-        return Err("目标路径不能与源路径相同或是其子目录".to_string());
+    if src_path.eq_ignore_ascii_case(&dst_path) {
+        return Err("目标与源路径相同".into());
     }
-
-    if !is_dir {
-        return copy_single_local(&app, &tab_id, Path::new(src_path.trim()), Path::new(dst_path.trim())).await;
-    }
-
-    let patterns = exclude_patterns.unwrap_or_default();
-    let limit = concurrency.unwrap_or(3).clamp(1, 6);
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut stack = vec![(PathBuf::from(src_path.trim()), PathBuf::from(dst_path.trim()))];
-    while let Some((cur_src, cur_dst)) = stack.pop() {
-        std::fs::create_dir_all(&cur_dst)
-            .map_err(|e| format!("创建本地目标目录失败 ({}): {e}", cur_dst.display()))?;
-        let read_dir = std::fs::read_dir(&cur_src)
-            .map_err(|e| format!("读取本地源目录失败 ({}): {e}", cur_src.display()))?;
-        for item in read_dir.flatten() {
-            let name = item.file_name();
-            let name_str = name.to_string_lossy();
-            if matches_exclude_pattern(&name_str, &patterns) {
-                continue;
-            }
-            let child_src = item.path();
-            let child_dst = cur_dst.join(&name);
-            let Ok(meta) = item.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                stack.push((child_src, child_dst));
-            } else {
-                files.push((child_src, child_dst));
-            }
-        }
-    }
-
-    let sem = Arc::new(Semaphore::new(limit));
-    let mut join_set = JoinSet::new();
-    for (child_src, child_dst) in files {
-        let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-        let app_c = app.clone();
-        let tab_c = tab_id.clone();
-        join_set.spawn(async move {
-            let _permit = permit;
-            copy_single_local(&app_c, &tab_c, &child_src, &child_dst).await
-        });
-    }
-
-    while let Some(res) = join_set.join_next().await {
-        res.map_err(|e| format!("并发本地复制任务异常: {e}"))??;
-    }
-    Ok(())
+    let transfer = Transfer::new(tab_id, transfer_id);
+    copy_single_local(&app, &transfer, Path::new(&src_path), Path::new(&dst_path)).await
 }
 
 #[tauri::command]

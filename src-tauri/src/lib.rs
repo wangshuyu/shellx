@@ -1,3 +1,4 @@
+mod transfer;
 mod ftp;
 mod github;
 mod logger;
@@ -82,6 +83,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             store::list_sessions,
             store::upsert_session,
+            store::import_sessions,
             store::change_group,
             store::move_session,
             store::delete_session,
@@ -105,9 +107,12 @@ pub fn run() {
             logger::clear_logs,
             logger::open_log_dir,
             ssh::ssh_connect,
+            ssh::ssh_answer,
             ssh::ssh_write,
             ssh::ssh_resize,
             ssh::ssh_disconnect,
+            transfer::transfer_control,
+            sftp::remote_chmod,
             sftp::sftp_list,
             sftp::read_comparison_file,
             sftp::sftp_mkdir,
@@ -115,10 +120,8 @@ pub fn run() {
             sftp::sftp_delete,
             sftp::sftp_upload,
             sftp::sftp_download,
-            sftp::sftp_upload_dir,
-            sftp::sftp_download_dir,
             sftp::sftp_copy,
-            sftp::open_in_notepad,
+            sftp::open_in_editor,
             ftp::ftp_connect,
             ftp::ftp_disconnect,
             ftp::ftp_list,
@@ -127,8 +130,6 @@ pub fn run() {
             ftp::ftp_delete,
             ftp::ftp_upload,
             ftp::ftp_download,
-            ftp::ftp_upload_dir,
-            ftp::ftp_download_dir,
             sftp::local_list,
             sftp::local_mkdir,
             sftp::local_rename,

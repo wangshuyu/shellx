@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   Columns2,
+  Copy,
   FolderOpen,
   LayoutList,
   Lock,
@@ -137,12 +138,45 @@ function buildLegacyMigrationPatch(cfg: AppSettings): Partial<AppSettings> | nul
   }
 }
 
+function createTabId(): string {
+  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function createSessionTab(session: SessionConfig): OpenTab {
+  const mode = session.protocol === "ftp" ? "sftp" : session.defaultMode || "shell";
+  return {
+    tabId: createTabId(),
+    session,
+    mode,
+    status: "connecting",
+    sftpActivated: mode === "sftp",
+    connectSeq: 1,
+  };
+}
+
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
   const [groupAction, setGroupAction] = useState<GroupAction | null>(null);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const menuTab = tabMenu && tabs.find((tab) => tab.tabId === tabMenu.tabId);
+  useEffect(() => {
+    if (!tabMenu) return;
+    const dismiss = () => setTabMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismiss();
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("blur", dismiss);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tabMenu]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
@@ -436,19 +470,9 @@ export default function App() {
         return;
       }
     }
-    const tabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const initialMode: TabMode =
-      session.protocol === "ftp" ? "sftp" : session.defaultMode || "shell";
-    const newTab: OpenTab = {
-      tabId,
-      session,
-      mode: initialMode,
-      status: "connecting",
-      sftpActivated: initialMode === "sftp",
-      connectSeq: 1,
-    };
+    const newTab = createSessionTab(session);
     setTabs((prev) => [...prev, newTab]);
-    setActiveTabId(tabId);
+    setActiveTabId(newTab.tabId);
   }, [tabs]);
 
   const switchMode = useCallback((tabId: string, mode: TabMode) => {
@@ -457,6 +481,106 @@ export default function App() {
       prev.map((t) =>
         t.tabId === tabId
           ? { ...t, mode, sftpActivated: t.sftpActivated || mode === "sftp" }
+          : t,
+      ),
+    );
+  }, []);
+
+  const splitTerminal = (source: OpenTab, verticallyStacked: boolean) => {
+    setTabMenu(null);
+    setSplitView(false);
+    setActiveTabId(source.tabId);
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId !== source.tabId
+          ? t
+          : {
+              ...t,
+              mode: "shell",
+              split: t.split
+                ? { ...t.split, stacked: verticallyStacked }
+                : {
+                    paneId: createTabId(),
+                    stacked: verticallyStacked,
+                    ratio: 50,
+                    status: "connecting",
+                    connectSeq: 1,
+                  },
+            },
+      ),
+    );
+  };
+
+  const unsplitTerminal = (tabId: string) => {
+    const target = tabs.find((t) => t.tabId === tabId);
+    if (!target?.split) return;
+    api.sshDisconnect(target.split.paneId).catch(() => {});
+    setTabs((prev) =>
+      prev.map((t) => (t.tabId === tabId ? { ...t, split: undefined } : t)),
+    );
+  };
+
+  const closeSplitPane = (tabId: string, which: "primary" | "secondary") => {
+    if (which === "secondary") {
+      unsplitTerminal(tabId);
+      return;
+    }
+    const target = tabs.find((t) => t.tabId === tabId);
+    if (!target?.split) return;
+    const promoted = target.split;
+    api.sshDisconnect(tabId).catch(() => {});
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId
+          ? {
+              ...t,
+              tabId: promoted.paneId,
+              slotKey: t.slotKey ?? t.tabId,
+              status: promoted.status,
+              error: promoted.error,
+              connectSeq: promoted.connectSeq,
+              sftpActivated: false,
+              split: undefined,
+            }
+          : t,
+      ),
+    );
+    if (activeTabId === tabId) {
+      setActiveTabId(promoted.paneId);
+    }
+  };
+
+  const updateSplitRatio = useCallback((tabId: string, ratio: number) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId && t.split ? { ...t, split: { ...t.split, ratio } } : t,
+      ),
+    );
+  }, []);
+
+  const updateSplitStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId && t.split
+          ? { ...t, split: { ...t.split, status, error } }
+          : t,
+      ),
+    );
+  }, []);
+
+  const reconnectSplitPane = useCallback((tabId: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId && t.split
+          ? {
+              ...t,
+              split: {
+                ...t.split,
+                status: "connecting",
+                error: undefined,
+                connectSeq: t.split.connectSeq + 1,
+              },
+            }
           : t,
       ),
     );
@@ -489,6 +613,9 @@ export default function App() {
 
   const closeTab = async (tabId: string) => {
     const target = tabs.find((t) => t.tabId === tabId);
+    if (target?.split) {
+      api.sshDisconnect(target.split.paneId).catch(() => {});
+    }
     if (target?.session.protocol === "ftp") {
       api.ftpDisconnect(tabId).catch(() => {});
     } else {
@@ -526,7 +653,7 @@ export default function App() {
   // F5 => refresh active pane/session without reloading WebView; Alt+1/2/O shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (groupAction) return;
+      if (groupAction || document.querySelector("dialog[open]")) return;
       if (e.key === "F5") {
         e.preventDefault();
         if (locked) return;
@@ -535,8 +662,13 @@ export default function App() {
             window.dispatchEvent(
               new CustomEvent("shellx:refresh-sftp", { detail: { tabId: activeTab.tabId } }),
             );
-          } else if (activeTab.status === "disconnected") {
-            reconnectTab(activeTab.tabId);
+          } else {
+            if (activeTab.status === "disconnected") {
+              reconnectTab(activeTab.tabId);
+            }
+            if (activeTab.split?.status === "disconnected") {
+              reconnectSplitPane(activeTab.tabId);
+            }
           }
         } else {
           api.listSessions().then(setSessions).catch(console.error);
@@ -574,7 +706,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, activeTabId, groupAction, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, splitView]);
+  }, [activeTab, activeTabId, groupAction, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, reconnectSplitPane, splitView]);
 
   const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
     const updated = await api.upsertSession(session);
@@ -762,6 +894,14 @@ export default function App() {
                 key={tab.tabId}
                 className={`host-tab ${tab.tabId === activeTabId ? "active" : ""}`}
                 onClick={() => setActiveTabId(tab.tabId)}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setTabMenu({
+                    tabId: tab.tabId,
+                    x: Math.min(event.clientX, window.innerWidth - 170),
+                    y: Math.min(event.clientY, window.innerHeight - 170),
+                  });
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
                 }}
@@ -859,6 +999,38 @@ export default function App() {
             </button>
           </div>
 
+          {tabMenu && menuTab && (
+            <div
+              className="ctx-menu"
+              style={{ left: tabMenu.x, top: tabMenu.y }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  setTabMenu(null);
+                  closeTab(menuTab.tabId);
+                }}
+              >
+                <X size={13} />
+                关闭
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  setTabMenu(null);
+                  openSessionTab({ ...menuTab.session, defaultMode: menuTab.mode }, true);
+                }}
+              >
+                <Copy size={13} />
+                复制标签
+              </button>
+            </div>
+          )}
+
         {activeTab && (
           <div className="mode-bar">
             <div className="mode-switch">
@@ -916,34 +1088,87 @@ export default function App() {
           >
             {tabs.map((tab) => {
               const isActive = !isSpecialTabActive && tab.tabId === activeTabId;
-              const isSplit = splitView && tab.session.protocol !== "ftp";
+              const isSplit = isActive && splitView && tab.session.protocol !== "ftp";
               const showTerminal = isActive && (isSplit || tab.mode === "shell");
+              const showShellSplit = isActive && !isSplit && tab.mode === "shell" && !!tab.split;
               const showSftp = isActive && (isSplit || tab.mode === "sftp");
               return (
                 <div
-                  key={tab.tabId}
+                  key={tab.slotKey ?? tab.tabId}
                   className={`pane-slot ${isActive ? "" : "hidden"} ${isSplit ? "split-mode" : ""}`}
                 >
                   {tab.session.protocol !== "ftp" && (
                     <div
                       key="terminal"
-                      className="pane-host"
+                      className={`pane-host ${showShellSplit ? (tab.split!.stacked ? "shell-split-v" : "shell-split-h") : ""}`}
                       style={
                         isSplit
                           ? { flex: `0 0 ${splitRatio}%` }
                           : { display: showTerminal ? "flex" : "none" }
                       }
                     >
-                      <TerminalPane
-                        tabId={tab.tabId}
-                        session={tab.session}
-                        visible={showTerminal}
-                        status={tab.status}
-                        error={tab.error}
-                        connectSeq={tab.connectSeq}
-                        onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                        onReconnect={() => reconnectTab(tab.tabId)}
-                      />
+                      <div
+                        key={tab.tabId}
+                        className="pane-host"
+                        style={showShellSplit ? { flex: `0 0 ${tab.split!.ratio}%` } : undefined}
+                      >
+                        <TerminalPane
+                          tabId={tab.tabId}
+                          session={tab.session}
+                          visible={showTerminal}
+                          status={tab.status}
+                          error={tab.error}
+                          connectSeq={tab.connectSeq}
+                          onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
+                          onReconnect={() => reconnectTab(tab.tabId)}
+                          splitStacked={showShellSplit ? tab.split!.stacked : undefined}
+                          onSplit={(stacked) => splitTerminal(tab, stacked)}
+                          onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
+                          onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "primary") : undefined}
+                        />
+                      </div>
+                      {tab.split && (
+                        <>
+                          {showShellSplit && (
+                            <div
+                              key="shell-divider"
+                              className={`sx-divider ${tab.split.stacked ? "vertical" : "horizontal"}`}
+                              onDoubleClick={() => updateSplitRatio(tab.tabId, 50)}
+                              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+                              onPointerMove={(e) => {
+                                if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                                const host = e.currentTarget.parentElement;
+                                if (!host) return;
+                                const r = host.getBoundingClientRect();
+                                const ratio = tab.split!.stacked
+                                  ? (e.clientY - r.top) / r.height
+                                  : (e.clientX - r.left) / r.width;
+                                updateSplitRatio(tab.tabId, Math.max(20, Math.min(80, ratio * 100)));
+                              }}
+                            />
+                          )}
+                          <div
+                            key={tab.split.paneId}
+                            className="pane-host"
+                            style={showShellSplit ? { flex: "1 1 0%" } : { display: "none" }}
+                          >
+                            <TerminalPane
+                              tabId={tab.split.paneId}
+                              session={tab.session}
+                              visible={showShellSplit}
+                              status={tab.split.status}
+                              error={tab.split.error}
+                              connectSeq={tab.split.connectSeq}
+                              onStatusChange={(s, err) => updateSplitStatus(tab.tabId, s, err)}
+                              onReconnect={() => reconnectSplitPane(tab.tabId)}
+                              splitStacked={showShellSplit ? tab.split.stacked : undefined}
+                              onSplit={(stacked) => splitTerminal(tab, stacked)}
+                              onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
+                              onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "secondary") : undefined}
+                            />
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                   {isSplit && (
@@ -982,6 +1207,10 @@ export default function App() {
         )}
 
         <SessionManagerPane
+          onImport={async (items) => {
+            setSessions(await api.importSessions(items));
+            markBackupDirty();
+          }}
           visible={isManagerActive}
           groups={existingGroups}
           onManageGroups={setGroupAction}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeftRight,
   CalendarClock,
@@ -149,6 +150,20 @@ export function SettingsPane({
   // Update state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+  const [editorPath, setEditorPath] = useState(() => localStorage.getItem("shellx.editor") || "");
+
+  const handleChooseEditor = async () => {
+    const file = await open({ multiple: false, filters: [{ name: "编辑器", extensions: ["exe"] }] });
+    if (typeof file === "string" && file) {
+      localStorage.setItem("shellx.editor", file);
+      setEditorPath(file);
+    }
+  };
+
+  const handleResetEditor = () => {
+    localStorage.removeItem("shellx.editor");
+    setEditorPath("");
+  };
 
   const refreshLogs = async () => {
     setLoadingLog(true);
@@ -165,6 +180,7 @@ export function SettingsPane({
   useEffect(() => {
     if (!visible) return;
     setNotice(null);
+    setEditorPath(localStorage.getItem("shellx.editor") || "");
     setCurrentPw("");
     setNewPw("");
     setConfirmPw("");
@@ -619,7 +635,7 @@ export function SettingsPane({
                   <div className="settings-card-info">
                     <div className="settings-card-title">右键直接复制/粘贴（跳过菜单）</div>
                     <div className="settings-card-desc">
-                      关闭时右键弹出菜单（复制/粘贴/全选/查找/清屏）；开启后有选中时右键直接复制、无选中时直接粘贴。
+                      开启后，右键复制选中内容，无选中内容时直接粘贴。按住 Shift 再点右键可打开终端菜单。
                     </div>
                   </div>
                 </div>
@@ -669,6 +685,30 @@ export function SettingsPane({
           {activeCategory === "transfer" && (
             <>
               <h2 className="settings-section-title">传输设置</h2>
+
+              <div className="settings-card">
+                <div className="settings-card-left">
+                  <div className="settings-card-icon">
+                    <FileText size={16} />
+                  </div>
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">外部编辑器</div>
+                    <div className="settings-card-desc">
+                      当前：{editorPath || "系统记事本"}（远程文件保存后自动回传，编辑器退出后停止监听）
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-card-right" style={{ display: "flex", gap: 8 }}>
+                  {editorPath && (
+                    <button type="button" className="btn btn-sm" onClick={handleResetEditor}>
+                      恢复默认
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm" onClick={handleChooseEditor}>
+                    选择程序
+                  </button>
+                </div>
+              </div>
 
               <div className="settings-card">
                 <div className="settings-card-left">

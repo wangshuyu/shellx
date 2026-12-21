@@ -14,7 +14,10 @@
 ## Features
 
 - **SSH Terminal**
-  - Powered by pure-Rust [`russh`](https://github.com/Eugeny/russh) backend and [`xterm.js`](https://xtermjs.org/) frontend (`xterm-256color`, 5,000-line scrollback, automatic resize).
+  - Verify the host fingerprint before trusting a new server. Saved fingerprints live in `known_hosts.json` in the app configuration folder. Changed keys block connection. Keyboard-interactive authentication supports multiple rounds.
+  - Right-click an SSH tab to open a second connection side by side or above and below. Right-click either tab to change the layout or exit split view while keeping both connections open. Drag the divider to resize. Automatic reconnect makes up to five attempts and opens a new shell.
+  - Right-click the terminal to manage quick commands or toggle log highlighting. Use Shift + right-click when direct paste is enabled. Preview commands before inserting or running them. Multiline pastes also show a preview. Quick commands are local by default and included in cloud backups as plain text only when selected. Keep secrets out of commands.
+  - Powered by pure-Rust [`russh`](https://github.com/Eugeny/russh) backend and [`xterm.js`](https://xtermjs.org/) frontend (`xterm-256color`, 10,000-line scrollback, automatic resize).
   - Supports **password** and **private key (with optional passphrase)** authentication.
   - Built-in keepalive, connection status indicator, one-click reconnect, and graceful fallback for SFTP-only servers.
 - **Dual-Pane File Manager (SFTP & FTP)**
@@ -22,7 +25,11 @@
   - Recursive directory upload, download, and remote copy with configurable **concurrency** and **exclude patterns**.
   - Real-time transfer progress tracking.
   - Quick actions: create folder, rename, delete, open local path in system Explorer, and edit local/remote files with an external editor.
+  - Pause, resume or stop all transfers in the current tab from the queue. Expand a batch and click × to remove one file. The source stays intact and the destination may retain partial data. Failed transfers can be retried. Resolve conflicts by skipping, overwriting, comparing timestamps, renaming, or verifying the existing prefix before resuming. FTP transfers use bounded buffers.
+  - Preview one-way sync without deleting destination-only files. Search remote directories, calculate directory sizes and edit permissions (FTP requires SITE CHMOD).
+  - Configure an external editor. Changes are watched until the editor process exits. Follow terminal directories with OSC 7 or send a confirmed cd command from a remote folder.
 - **Session & Workspace Management**
+  - Preview and import SSH/SFTP connection settings from multiple Xshell .xsh files or a directory. Credentials are excluded.
   - Organize connections into custom groups with configurable default mode (`Shell` or `SFTP`) and local/remote start directories.
   - Multi-tab workspace with seamless switching between **Shell** and **SFTP** views for the same SSH session.
 - **Security & Master Password**
@@ -91,7 +98,7 @@ shellx/
   - **Windows**: Microsoft Visual Studio C++ Build Tools & WebView2 Runtime
   - **macOS / Linux**: See the [Tauri Prerequisites Guide](https://v2.tauri.app/start/prerequisites/)
 
-> **Note**: Currently, external HTTP calls for GitHub sync and update checking invoke `curl.exe` on Windows, and file-opening helpers target Windows Explorer / Notepad. Full cross-platform support is welcome via contributions.
+> **Note**: Currently, external HTTP calls for GitHub sync and update checking invoke `curl.exe` on Windows, and file-opening helpers target Windows Explorer and Windows editors. Full cross-platform support is welcome via contributions.
 
 ### Development
 

@@ -322,6 +322,24 @@ pub fn list_sessions(state: State<'_, MasterKeyState>) -> Result<Vec<SessionConf
 }
 
 #[tauri::command]
+pub fn import_sessions(
+    state: State<'_, MasterKeyState>,
+    incoming: Vec<SessionConfig>,
+) -> Result<Vec<SessionConfig>, String> {
+    let key = active_key(&state)?;
+    let mut sessions = decrypt_sessions(load_raw_sessions()?, key)?;
+    for mut item in incoming {
+        item.id = Uuid::new_v4().to_string();
+        item.password = None;
+        item.passphrase = None;
+        item.private_key_path = None;
+        sessions.push(item);
+    }
+    save_raw_sessions(&encrypt_sessions(sessions.clone(), key)?)?;
+    Ok(sessions)
+}
+
+#[tauri::command]
 pub fn upsert_session(
     state: State<'_, MasterKeyState>,
     mut session: SessionConfig,

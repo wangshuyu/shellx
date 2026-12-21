@@ -2,6 +2,9 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
+import "./features.css";
+import { installSshPrompts } from "./components/sshPrompts";
+void installSshPrompts();
 import App from "./App";
 
 window.addEventListener("contextmenu", (e) => {

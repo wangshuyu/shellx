@@ -1,0 +1,129 @@
+.sx-dialog {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 0;
+  width: min(540px, 92vw);
+  box-shadow: 0 20px 70px #0008;
+  margin: auto;
+  font: 14px var(--font-ui);
+}
+.sx-dialog::backdrop {
+  background: #0008;
+}
+.sx-dialog form,
+.sx-dialog section {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.sx-dialog form {
+  padding: 20px;
+}
+.sx-dialog section {
+  overflow: auto;
+  max-height: 65vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.sx-dialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 38vh;
+  overflow: auto;
+}
+.sx-dialog footer,
+.sx-tools {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sx-dialog footer {
+  justify-content: flex-end;
+  padding-top: 8px;
+}
+.sx-dialog input:not([type="checkbox"]):not([type="radio"]),
+.sx-dialog textarea,
+.sx-dialog select,
+.sx-tools select {
+  background: var(--bg-root);
+  color: inherit;
+  padding: 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  min-width: 0;
+}
+.sx-dialog input:not([type="checkbox"]):not([type="radio"]),
+.sx-dialog textarea {
+  width: 100%;
+}
+.sx-dialog label {
+  display: block;
+}
+.sx-dialog input:where([type="checkbox"], [type="radio"]) {
+  margin-right: 6px;
+}
+.sx-tools {
+  padding: 3px 8px;
+  font-size: 12px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+}
+.quick-command-heading {
+  padding: 5px 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.sx-tools button,
+.sx-dialog button {
+  flex-shrink: 0;
+}
+.sx-tools button:hover {
+  color: var(--accent);
+}
+.sx-tools .active {
+  color: var(--accent);
+}
+.sx-tools small {
+  margin-left: auto;
+  max-width: 40%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.mode-bar {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 38px;
+}
+.mode-switch {
+  flex-wrap: wrap;
+}
+.mode-info {
+  min-width: 0;
+}
+.pane-host.shell-split-h {
+  flex-direction: row;
+}
+.pane-host.shell-split-v {
+  flex-direction: column;
+}
+.sx-divider {
+  flex-shrink: 0;
+  background: var(--border-strong);
+  z-index: 4;
+}
+.sx-divider.horizontal {
+  width: 5px;
+  cursor: col-resize;
+}
+.sx-divider.vertical {
+  height: 5px;
+  cursor: row-resize;
+}
+.sx-divider:hover {
+  background: var(--accent);
+}

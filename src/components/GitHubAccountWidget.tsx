@@ -1,3 +1,4 @@
+import { readCommands } from "./TerminalTools";
 import { useEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
@@ -162,11 +163,13 @@ export function GitHubAccountWidget({
     setNotice({ kind: "err", text: message });
   };
 
+  const [includeCommands, setIncludeCommands] = useState(false);
+
   const handleBackup = async () => {
     setNotice(null);
     setBusy(true);
     try {
-      const res = await api.githubBackupSessions(customGroups);
+      const res = await api.githubBackupSessions(customGroups, includeCommands ? readCommands() : undefined);
       setStatus(res.account);
       onBackedUp();
       setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话到私有 Gist` });
@@ -191,6 +194,12 @@ export function GitHubAccountWidget({
     try {
       const res = await api.githubRestoreSessions();
       onRestored(res.sessions, res.customGroups);
+      if (res.commands && await ask("同时用云端的快捷命令覆盖本机命令吗？恢复后请先核对内容再执行。", {
+        title: "恢复快捷命令", okLabel: "恢复命令", cancelLabel: "保留本机命令",
+      })) {
+        localStorage.setItem("shellx.commands", JSON.stringify(res.commands));
+        window.dispatchEvent(new Event("shellx:commands-changed"));
+      }
       api.githubStatus().then(setStatus).catch(console.error);
       setNotice({ kind: "ok", text: `已恢复 ${res.sessions.length} 个会话` });
     } catch (err) {
@@ -277,6 +286,10 @@ export function GitHubAccountWidget({
                 )}
               </div>
 
+              <label className="gh-details">
+                <input type="checkbox" checked={includeCommands} onChange={e => setIncludeCommands(e.target.checked)} />
+                包含快捷命令（明文，请勿包含密码）
+              </label>
               <div className="gh-actions">
                 <button className="btn btn-primary gh-full-btn" disabled={busy || loggingOut} onClick={handleBackup}>
                   <CloudUpload size={14} />

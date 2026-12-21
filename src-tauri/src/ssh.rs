@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, Mutex};
 
 pub enum ShellCmd {
@@ -39,6 +39,7 @@ impl SftpPool {
 }
 
 pub struct ActiveConnection {
+    pub auth: SshHandler,
     pub config: SessionConfig,
     pub handle: Arc<Mutex<Arc<Handle<SshHandler>>>>,
     pub shell_tx: mpsc::UnboundedSender<ShellCmd>,
@@ -47,18 +48,141 @@ pub struct ActiveConnection {
 
 #[derive(Default)]
 pub struct AppState {
+    challenges: Mutex<HashMap<String, tokio::sync::oneshot::Sender<Option<Vec<String>>>>>,
+    pending: Mutex<HashMap<String, String>>,
     pub connections: Arc<Mutex<HashMap<String, Arc<ActiveConnection>>>>,
 }
 
-pub struct SshHandler;
+#[derive(Clone)]
+pub struct SshHandler {
+    app: AppHandle,
+    address: String,
+    pinned: Arc<std::sync::OnceLock<String>>,
+}
+
+#[tauri::command]
+pub async fn ssh_answer(
+    state: State<'_, AppState>,
+    id: String,
+    answers: Option<Vec<String>>,
+) -> Result<(), String> {
+    let sender = state
+        .challenges
+        .lock()
+        .await
+        .remove(&id)
+        .ok_or("认证请求已过期")?;
+    sender.send(answers).map_err(|_| "认证请求已结束".into())
+}
+
+fn known_host<'a>(
+    stored: Option<&'a String>,
+    pinned: Option<&'a String>,
+    fingerprint: &str,
+) -> Result<bool, &'a str> {
+    for old in [stored, pinned].into_iter().flatten() {
+        if old != fingerprint {
+            return Err(old);
+        }
+    }
+    Ok(stored.is_some() || pinned.is_some())
+}
+
+#[test]
+fn stored_and_temporary_host_keys_must_both_match() {
+    let key = "one".to_string();
+    assert_eq!(known_host(None, None, "one"), Ok(false));
+    assert_eq!(known_host(Some(&key), None, "one"), Ok(true));
+    assert_eq!(known_host(None, Some(&key), "one"), Ok(true));
+    assert_eq!(known_host(Some(&key), None, "two"), Err("one"));
+    assert_eq!(
+        known_host(Some(&key), Some(&"two".to_string()), "two"),
+        Err("one")
+    );
+}
+
+impl SshHandler {
+    async fn ask(
+        &self,
+        message: String,
+        prompts: Vec<(String, bool)>,
+    ) -> Result<Vec<String>, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let state = self.app.state::<AppState>();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state.challenges.lock().await.insert(id.clone(), tx);
+        let request =
+            serde_json::json!({"id":id,"address":self.address,"message":message,"prompts":prompts});
+        let result = tokio::time::timeout(Duration::from_secs(120), async {
+            self.app.emit("ssh:challenge", request).ok()?;
+            rx.await.ok()?
+        })
+        .await;
+        state.challenges.lock().await.remove(&id);
+        result
+            .ok()
+            .flatten()
+            .ok_or_else(|| "SSH 认证已取消或超时".into())
+    }
+
+    async fn verify(&self, fingerprint: String) -> Result<(), String> {
+        static HOSTS: Mutex<()> = Mutex::const_new(());
+        let _guard = HOSTS.lock().await;
+        let path = crate::settings::app_config_dir()?.join("known_hosts.json");
+        let mut hosts: HashMap<String, String> = match std::fs::read(&path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| "主机指纹文件损坏，已阻止连接")?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        match known_host(hosts.get(&self.address), self.pinned.get(), &fingerprint) {
+            Err(old) => {
+                let _ = self.app.emit("ssh:warning",format!("{} 的主机指纹已变更，已阻止连接。\n原指纹 {old}\n新指纹 {fingerprint}\n请联系管理员核实。",self.address));
+                return Err("主机指纹已变更".into());
+            }
+            Ok(true) => {}
+            Ok(false) => {
+                let choice = self
+                    .ask(
+                        format!("首次连接，请通过可信渠道核对主机指纹。\n{fingerprint}"),
+                        vec![],
+                    )
+                    .await?;
+                match choice.first().map(String::as_str) {
+                    Some("save") => {
+                        hosts.insert(self.address.clone(), fingerprint.clone());
+                        let tmp = path.with_extension("tmp");
+                        std::fs::write(&tmp, serde_json::to_vec_pretty(&hosts).unwrap())
+                            .and_then(|_| std::fs::rename(tmp, path))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Some("once") => (),
+                    _ => return Err("未信任主机".into()),
+                }
+            }
+        }
+        let _ = self.pinned.set(fingerprint);
+        Ok(())
+    }
+}
 
 impl client::Handler for SshHandler {
     type Error = russh::Error;
-
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+        key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        let key = key.public_key();
+        let fingerprint = format!(
+            "{} {}",
+            key.algorithm(),
+            key.fingerprint(russh::keys::HashAlg::Sha256)
+        );
+        if let Err(reason) = self.verify(fingerprint).await {
+            crate::logger::log_error("SSH", &reason);
+            return Ok(false);
+        }
         Ok(true)
     }
 }
@@ -77,22 +201,34 @@ struct SshClosedEvent {
     reason: String,
 }
 
-pub async fn establish_ssh_handle(config: &SessionConfig) -> Result<Handle<SshHandler>, String> {
-    let mut ssh_config = client::Config::default();
-    ssh_config.inactivity_timeout = None;
-    ssh_config.keepalive_interval = Some(Duration::from_secs(10));
-    ssh_config.keepalive_max = 6;
+pub async fn establish_ssh_handle(
+    config: &SessionConfig,
+    auth: &SshHandler,
+) -> Result<Handle<SshHandler>, String> {
+    let ssh_config = client::Config {
+        inactivity_timeout: None,
+        keepalive_interval: Some(Duration::from_secs(10)),
+        keepalive_max: 6,
+        ..Default::default()
+    };
 
     let addr = format!("{}:{}", config.host.trim(), config.port);
-    let mut handle = tokio::time::timeout(
+    let socket = tokio::time::timeout(
         Duration::from_secs(15),
-        client::connect(Arc::new(ssh_config), addr.clone(), SshHandler),
+        tokio::net::TcpStream::connect((config.host.trim(), config.port)),
     )
     .await
-    .map_err(|_| "连接超时（15s），请检查主机地址与端口".to_string())?
+    .map_err(|_| "连接超时（15 秒）")?
+    .map_err(|e| format!("SSH 网络连接失败: {e}"))?;
+    let mut handle = tokio::time::timeout(
+        Duration::from_secs(150),
+        client::connect_stream(Arc::new(ssh_config), socket, auth.clone()),
+    )
+    .await
+    .map_err(|_| "连接或指纹确认超时，请检查主机地址与端口".to_string())?
     .map_err(|e| format!("SSH 握手失败: {e}"))?;
 
-    authenticate(&mut handle, config).await?;
+    authenticate(&mut handle, config, auth).await?;
     crate::logger::log_info("SSH", &format!("已连接 {}@{addr}", config.username.trim()));
     Ok(handle)
 }
@@ -108,7 +244,15 @@ async fn open_shell_channel(
         .map_err(|e| format!("打开 Shell 通道失败: {e}"))?;
 
     channel
-        .request_pty(false, "xterm-256color", cols.max(20), rows.max(5), 0, 0, &[])
+        .request_pty(
+            false,
+            "xterm-256color",
+            cols.max(20),
+            rows.max(5),
+            0,
+            0,
+            &[],
+        )
         .await
         .map_err(|e| format!("服务器未允许 PTY: {e}"))?;
 
@@ -140,11 +284,33 @@ pub async fn ssh_connect(
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
-    let handle = establish_ssh_handle(&config).await?;
+    let auth = SshHandler {
+        app: app.clone(),
+        address: format!(
+            "[{}]:{}",
+            config.host.trim().to_ascii_lowercase(),
+            config.port
+        ),
+        pinned: Default::default(),
+    };
+    let generation = uuid::Uuid::new_v4().to_string();
+    state
+        .pending
+        .lock()
+        .await
+        .insert(tab_id.clone(), generation.clone());
+    let result = establish_ssh_handle(&config, &auth).await;
+    let mut pending = state.pending.lock().await;
+    if pending.get(&tab_id) != Some(&generation) {
+        return Err("连接已取消".into());
+    }
+    pending.remove(&tab_id);
+    let handle = result?;
 
     let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellCmd>();
     let handle_arc = Arc::new(handle);
     let conn = Arc::new(ActiveConnection {
+        auth,
         config,
         handle: Arc::new(Mutex::new(handle_arc.clone())),
         shell_tx,
@@ -158,6 +324,7 @@ pub async fn ssh_connect(
         }
     }
 
+    drop(pending);
     // Pre-open SFTP subsystem in background so switching to SFTP pane is instant
     tokio::spawn(crate::sftp::warmup_sftp(conn.clone()));
 
@@ -221,6 +388,13 @@ pub async fn ssh_connect(
                                     data: encoded,
                                 });
                             }
+                            Some(ChannelMsg::ExitStatus { .. }) => {
+                                let _ = app.emit("ssh:shell_closed", SshClosedEvent {
+                                    tab_id: emit_tab_id.clone(),
+                                    reason: "远端 Shell 已退出".into(),
+                                });
+                                return;
+                            }
                             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
                                 break;
                             }
@@ -234,11 +408,22 @@ pub async fn ssh_connect(
                 return;
             }
 
-            emit_terminal_notice(&app, &emit_tab_id, "\r\n\x1b[33m[Shell 连接已断开，正在自动重连...]\x1b[0m\r\n");
+            emit_terminal_notice(
+                &app,
+                &emit_tab_id,
+                "\r\n\x1b[33m[Shell 连接已断开，正在自动重连...]\x1b[0m\r\n",
+            );
 
-            // Auto-reconnect loop with backoff until reconnected or closed by user
+            let _ = app.emit("ssh:reconnecting", &emit_tab_id);
             let mut delay_secs = 2u64;
+            let mut attempts = 0;
             loop {
+                attempts += 1;
+                emit_terminal_notice(
+                    &app,
+                    &emit_tab_id,
+                    &format!("{delay_secs} 秒后重连（{attempts}/5）\r\n"),
+                );
                 let sleep = tokio::time::sleep(Duration::from_secs(delay_secs));
                 tokio::pin!(sleep);
                 loop {
@@ -265,7 +450,7 @@ pub async fn ssh_connect(
                 .await
                 {
                     Ok(Ok(ch)) => Ok(ch),
-                    _ => match establish_ssh_handle(&conn.config).await {
+                    _ => match establish_ssh_handle(&conn.config, &conn.auth).await {
                         Ok(new_handle) => {
                             let new_arc = Arc::new(new_handle);
                             *conn.handle.lock().await = new_arc.clone();
@@ -279,11 +464,25 @@ pub async fn ssh_connect(
                 match reopened {
                     Ok(new_ch) => {
                         channel = new_ch;
-                        crate::logger::log_info("SSH", &format!("Shell 自动重连成功 ({})", conn.config.host));
+                        let _ = app.emit("ssh:reconnected", &emit_tab_id);
+                        crate::logger::log_info(
+                            "SSH",
+                            &format!("Shell 自动重连成功 ({})", conn.config.host),
+                        );
                         emit_terminal_notice(&app, &emit_tab_id, "\x1b[32m[已自动重连]\x1b[0m\r\n");
                         break;
                     }
-                    Err(_) => {
+                    Err(e) => {
+                        if attempts >= 5 || e.contains("认证") || e.contains("握手失败") {
+                            let _ = app.emit(
+                                "ssh:shell_closed",
+                                SshClosedEvent {
+                                    tab_id: emit_tab_id.clone(),
+                                    reason: format!("自动重连停止：{e}"),
+                                },
+                            );
+                            return;
+                        }
                         delay_secs = (delay_secs * 2).min(15);
                     }
                 }
@@ -294,7 +493,11 @@ pub async fn ssh_connect(
     Ok(())
 }
 
-async fn authenticate(handle: &mut Handle<SshHandler>, config: &SessionConfig) -> Result<(), String> {
+async fn authenticate(
+    handle: &mut Handle<SshHandler>,
+    config: &SessionConfig,
+    ui: &SshHandler,
+) -> Result<(), String> {
     if config.auth_type == "key" {
         let key_path = config
             .private_key_path
@@ -302,13 +505,10 @@ async fn authenticate(handle: &mut Handle<SshHandler>, config: &SessionConfig) -
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| "请选择私钥文件".to_string())?;
 
-        let passphrase = config
-            .passphrase
-            .as_deref()
-            .filter(|p| !p.is_empty());
+        let passphrase = config.passphrase.as_deref().filter(|p| !p.is_empty());
 
-        let key = load_secret_key(key_path, passphrase)
-            .map_err(|e| format!("加载私钥失败: {e}"))?;
+        let key =
+            load_secret_key(key_path, passphrase).map_err(|e| format!("加载私钥失败: {e}"))?;
 
         let hash_alg = handle
             .best_supported_rsa_hash()
@@ -324,43 +524,49 @@ async fn authenticate(handle: &mut Handle<SshHandler>, config: &SessionConfig) -
             .await
             .map_err(|e| format!("私钥认证请求失败: {e}"))?;
 
-        if !auth.success() {
-            return Err("私钥认证被拒绝，请检查用户名与私钥".to_string());
+        if auth.success() {
+            return Ok(());
         }
-        return Ok(());
+    } else {
+        let password = config.password.as_deref().unwrap_or("");
+        let auth = handle
+            .authenticate_password(config.username.trim(), password)
+            .await
+            .map_err(|e| format!("密码认证请求失败: {e}"))?;
+        if auth.success() {
+            return Ok(());
+        }
     }
 
-    let password = config.password.as_deref().unwrap_or("");
-    let auth = handle
-        .authenticate_password(config.username.trim(), password)
-        .await
-        .map_err(|e| format!("密码认证请求失败: {e}"))?;
-
-    if auth.success() {
-        return Ok(());
-    }
-
-    // Fallback to keyboard-interactive (commonly used by JumpServer / PAM)
-    if let Ok(resp) = handle
+    use client::KeyboardInteractiveAuthResponse::*;
+    let mut response = handle
         .authenticate_keyboard_interactive_start(config.username.trim(), None)
-        .await
-    {
-        match resp {
-            client::KeyboardInteractiveAuthResponse::Success => return Ok(()),
-            client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                let answers = vec![password.to_string(); prompts.len()];
-                if let Ok(client::KeyboardInteractiveAuthResponse::Success) = handle
+        .await;
+    for _ in 0..12 {
+        match response.map_err(|e| format!("交互认证失败: {e}"))? {
+            Success => return Ok(()),
+            Failure { .. } => break,
+            InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                let answers = if prompts.is_empty() {
+                    vec![]
+                } else {
+                    ui.ask(
+                        format!("{name}\n{instructions}"),
+                        prompts.into_iter().map(|p| (p.prompt, p.echo)).collect(),
+                    )
+                    .await?
+                };
+                response = handle
                     .authenticate_keyboard_interactive_respond(answers)
-                    .await
-                {
-                    return Ok(());
-                }
+                    .await;
             }
-            _ => {}
         }
     }
-
-    Err("用户名或密码错误".to_string())
+    Err("SSH 认证失败，请检查登录信息".into())
 }
 
 #[tauri::command]
@@ -393,6 +599,7 @@ pub async fn ssh_resize(
 
 #[tauri::command]
 pub async fn ssh_disconnect(state: State<'_, AppState>, tab_id: String) -> Result<(), String> {
+    state.pending.lock().await.remove(&tab_id);
     let conn = state.connections.lock().await.remove(&tab_id);
     if let Some(conn) = conn {
         let _ = conn.shell_tx.send(ShellCmd::Close);

@@ -19,14 +19,25 @@ export interface SessionConfig {
   startDirectoryLocal?: string;
 }
 
+export interface ShellSplitPane {
+  paneId: string;
+  stacked: boolean;
+  ratio: number;
+  status: ConnStatus;
+  error?: string;
+  connectSeq: number;
+}
+
 export interface OpenTab {
   tabId: string;
+  slotKey?: string;
   session: SessionConfig;
   mode: TabMode;
   status: ConnStatus;
   error?: string;
   sftpActivated: boolean;
   connectSeq: number;
+  split?: ShellSplitPane;
 }
 
 export interface FileEntry {
@@ -129,7 +140,10 @@ export interface GitHubBackupResult {
   sessionCount: number;
 }
 
+export type QuickCommand = { name: string; group: string; text: string; scope: string };
+
 export interface GitHubRestoreResult {
+  commands?: QuickCommand[] | null;
   sessions: SessionConfig[];
   customGroups: string[];
   updatedAt: number;

@@ -1,7 +1,12 @@
+import { changePermissions } from "./FileTools";
+import { planTransfer } from "./transfers";
+import { runJobs } from "../transferJobs";
+import { promptForm } from "./Prompt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -16,13 +21,16 @@ import {
   FolderPlus,
   Link2,
   Loader2,
+  Pause,
   Pencil,
+  Play,
   RefreshCw,
+  Terminal as TerminalIcon,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { alignFileRows, sortEntries, type SortKey, type SortDir, type SortState } from "../fileRows";
+import { alignFileRows, type SortKey, type SortDir, type SortState } from "../fileRows";
 import { api } from "../api";
 import { FileDiffDialog, type DiffSource } from "./FileDiffDialog";
 import { compareDirectories, ComparisonCache, type Comparison, type Difference } from "../compareDirectories";
@@ -76,7 +84,7 @@ interface TransferGroup {
   direction: "upload" | "download";
   done: boolean;
   error?: string;
-  children: TransferProgress[];
+  children: (TransferProgress & { waiting?: boolean; source?: string })[];
 }
 
 function formatSize(bytes: number, isDir: boolean): string {
@@ -191,7 +199,6 @@ export function SftpPane({
   const [localInput, setLocalInput] = useState("");
   const [localEntries, setLocalEntries] = useState<FileEntry[]>([]);
   const [localSelected, setLocalSelected] = useState<Set<string>>(() => new Set());
-  const [localSort, setLocalSort] = useState<SortState>({ key: "name", dir: "asc" });
   const [localError, setLocalError] = useState<string | null>(null);
   const [loadingLocal, setLoadingLocal] = useState(false);
 
@@ -199,7 +206,6 @@ export function SftpPane({
   const [remoteInput, setRemoteInput] = useState("");
   const [remoteEntries, setRemoteEntries] = useState<FileEntry[]>([]);
   const [remoteSelected, setRemoteSelected] = useState<Set<string>>(() => new Set());
-  const [remoteSort, setRemoteSort] = useState<SortState>({ key: "name", dir: "asc" });
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [loadingRemote, setLoadingRemote] = useState(false);
 
@@ -223,9 +229,7 @@ export function SftpPane({
   const [transferGroups, setTransferGroups] = useState<TransferGroup[]>([]);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [transferMinimized, setTransferMinimized] = useState(true);
-  const activeGroupIdRef = useRef<string | null>(null);
-  const activeTargetSideRef = useRef<"local" | "remote">("remote");
-  const refreshedGroupsRef = useRef<Set<string>>(new Set());
+  const removedFiles = useRef(new Set<string>());
   const localPathRef = useRef("");
   const remotePathRef = useRef("");
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
@@ -350,45 +354,36 @@ export function SftpPane({
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const differences = compare ? comparison?.differences : null;
   const [pairSort, setPairSort] = useState<{ side: "local" | "remote"; sort: SortState }>({
-    side: "local", sort: localSort,
+    side: "local",
+    sort: { key: "name", dir: "asc" },
   });
   const changeSort = (side: "local" | "remote", key: SortKey) => {
-    if (compare) {
-      setPairSort(prev => ({ side, sort: toggleSort(prev.sort, key) }));
-    } else {
-      const setSort = side === "local" ? setLocalSort : setRemoteSort;
-      setSort(prev => toggleSort(prev, key));
-    }
+    setPairSort((prev) => ({ side, sort: toggleSort(prev.sort, key) }));
   };
-  const leftSort = compare ? pairSort.sort : localSort;
-  const rightSort = compare ? pairSort.sort : remoteSort;
+  const leftSort = pairSort.sort;
+  const rightSort = pairSort.sort;
 
-  const rows = useMemo(() => {
-    const left = localEntries.filter(entry => includeEntry(entry, "left"));
-    const right = remoteEntries.filter(entry => includeEntry(entry, "right"));
-    if (!compare) {
-      return { left: sortEntries(left, localSort), right: sortEntries(right, remoteSort) };
-    }
-    return { pairs: alignFileRows(left, right, pairSort.sort, pairSort.side) };
-  }, [localEntries, remoteEntries, includeEntry, compare, localSort, remoteSort, pairSort]);
+  const alignedPairs = useMemo(() => {
+    const left = localEntries.filter((entry) => includeEntry(entry, "left"));
+    const right = remoteEntries.filter((entry) => includeEntry(entry, "right"));
+    return alignFileRows(left, right, pairSort.sort, pairSort.side);
+  }, [localEntries, remoteEntries, includeEntry, pairSort]);
 
   const { leftRows, rightRows, sortedLocal, sortedRemote } = useMemo(() => {
-    if (!rows.pairs) {
-      return { leftRows: rows.left, rightRows: rows.right, sortedLocal: rows.left, sortedRemote: rows.right };
-    }
     const pairs = onlyDifferences && differences
-      ? rows.pairs.filter(pair => differences.has(pair.name)) : rows.pairs;
-    const leftRows = pairs.map(pair => pair.left);
-    const rightRows = pairs.map(pair => pair.right);
+      ? alignedPairs.filter((pair) => differences.has(pair.name))
+      : alignedPairs;
+    const leftRows = pairs.map((pair) => pair.left);
+    const rightRows = pairs.map((pair) => pair.right);
     // Selection and transfers must only see real files in display order.
     const exists = (entry: FileEntry | undefined): entry is FileEntry => !!entry;
     return { leftRows, rightRows, sortedLocal: leftRows.filter(exists), sortedRemote: rightRows.filter(exists) };
-  }, [rows, differences, onlyDifferences]);
+  }, [alignedPairs, differences, onlyDifferences]);
 
   useEffect(() => {
     const left = localWrapRef.current;
     const right = remoteWrapRef.current;
-    if (!compare || !left || !right) return;
+    if (!left || !right) return;
     const syncRight = () => { right.scrollTop = left.scrollTop; };
     const syncLeft = () => { left.scrollTop = right.scrollTop; };
     syncRight();
@@ -398,7 +393,7 @@ export function SftpPane({
       left.removeEventListener("scroll", syncRight);
       right.removeEventListener("scroll", syncLeft);
     };
-  }, [compare]);
+  }, []);
 
   // Close context menu on any outside click / Esc
   useEffect(() => {
@@ -670,88 +665,35 @@ export function SftpPane({
     }
   }, [activated, status, error, remotePath, loadRemote, session.startDirectory]);
 
+  const updateFile = useCallback((id: string, patch: Partial<TransferGroup["children"][number]>) => {
+    setTransferGroups((prev) => prev.map((group) => {
+      if (group.done) return group;
+      const index = group.children.findIndex((file) => file.transferId === id);
+      if (index < 0 || group.children[index].done) return group;
+      const children = [...group.children];
+      const file = children[index];
+      children[index] = { ...file, ...patch, waiting: false };
+      if (patch.done && !patch.error) children[index].transferred = file.total;
+      return { ...group, children };
+    }));
+  }, []);
+
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    listen<TransferProgress>("sftp:progress", (event) => {
-      const item = event.payload;
-      if (item.tabId !== tabId) return;
-      setTransferMinimized(false);
-      const groupId = activeGroupIdRef.current;
-      if (groupId && item.done && !item.error && !refreshedGroupsRef.current.has(groupId)) {
-        refreshedGroupsRef.current.add(groupId);
-        if (activeTargetSideRef.current === "remote" && remotePathRef.current) {
-          void loadRemote(remotePathRef.current, true);
-        } else if (activeTargetSideRef.current === "local" && localPathRef.current) {
-          void loadLocal(localPathRef.current, true);
-        }
+    const unlisten = listen<TransferProgress>("sftp:progress", ({ payload }) => {
+      if (payload.tabId !== tabId) return;
+      if (payload.transferId.startsWith("job-")) {
+        // The worker marks completion after any replacement and cleanup finish.
+        updateFile(payload.transferId, { transferred: payload.transferred, total: payload.total });
+        return;
       }
-      setTransferGroups((prev) => {
-        if (groupId) {
-          const gIdx = prev.findIndex((g) => g.id === groupId);
-          if (gIdx >= 0) {
-            const group = prev[gIdx];
-            const cIdx = group.children.findIndex((c) => c.transferId === item.transferId);
-            const nextChildren =
-              cIdx >= 0
-                ? group.children.map((c, i) => (i === cIdx ? item : c))
-                : [...group.children, item];
-            const next = [...prev];
-            next[gIdx] = { ...group, children: nextChildren };
-            return next;
-          }
-        }
-
-        const idx = prev.findIndex((g) => !g.isDir && g.id === item.transferId);
-        const fileGroup: TransferGroup = {
-          id: item.transferId,
-          name: item.fileName,
-          isDir: false,
-          direction: item.direction,
-          done: item.done,
-          error: item.error,
-          children: [item],
-        };
-        if (idx >= 0) {
-          const next = [...prev];
-          next[idx] = fileGroup;
-          return next;
-        }
-        return [fileGroup, ...prev].slice(0, 50);
-      });
-    }).then((fn) => {
-      unlisten = fn;
+      const item: TransferGroup = {
+        id: payload.transferId, name: payload.fileName, isDir: false, direction: payload.direction,
+        done: payload.done, error: payload.error, children: [payload],
+      };
+      setTransferGroups((prev) => [item, ...prev.filter((g) => g.id !== item.id)].slice(0, 50));
     });
-    return () => {
-      unlisten?.();
-    };
-  }, [tabId, loadLocal, loadRemote]);
-
-  const beginDirTransferGroup = (name: string, direction: "upload" | "download"): string => {
-    const id = `dir_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    activeGroupIdRef.current = id;
-    setTransferMinimized(false);
-    setTransferGroups((prev) =>
-      [
-        {
-          id,
-          name,
-          isDir: true,
-          direction,
-          done: false,
-          children: [],
-        },
-        ...prev,
-      ].slice(0, 50),
-    );
-    return id;
-  };
-
-  const finishDirTransferGroup = (id: string, err?: string) => {
-    if (activeGroupIdRef.current === id) activeGroupIdRef.current = null;
-    setTransferGroups((prev) =>
-      prev.map((g) => (g.id === id ? { ...g, done: true, error: err } : g)),
-    );
-  };
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [tabId, updateFile]);
 
   const toggleGroupExpand = (id: string) => {
     setExpandedGroups((prev) => {
@@ -762,111 +704,163 @@ export function SftpPane({
     });
   };
 
+  const [follow, setFollow] = useState(false);
+  useEffect(() => {
+    if (!follow || !activated || isFtp || syncParents) return;
+    const change = (event: Event) => {
+      const detail = (event as CustomEvent<{ tabId: string; path: string }>).detail;
+      if (detail.tabId !== tabId) return;
+      if (rightKind === "remote") {
+        if (detail.path !== remotePathRef.current) void loadRemote(detail.path);
+      } else if (leftKind === "remote" && detail.path !== localPathRef.current)
+        void loadLocal(detail.path);
+    };
+    window.addEventListener("shellx:cwd", change);
+    return () => window.removeEventListener("shellx:cwd", change);
+  }, [tabId, activated, follow, isFtp, syncParents, leftKind, rightKind, loadLocal, loadRemote]);
+
+  const task = useRef<"idle" | "run" | "pause" | "cancel">("idle");
+  const [activity, setActivity] = useState("");
+  const [retry, setRetry] = useState<{ reason: string; run: () => void } | null>(null);
+  useEffect(() => setRetry(null), [leftKind, rightKind, localPath, remotePath]);
+  const control = async (action: "run" | "cancel" | "pause") => {
+    task.current = action;
+    setActivity({ pause: "已暂停", run: "传输中", cancel: "停止中…" }[action]);
+    await api.transferControl(tabId, action);
+  };
+  useEffect(
+    () => () => {
+      if (task.current !== "idle") void control("cancel");
+    },
+    [tabId],
+  );
+
   const transferBetween = async (
     fromSide: "local" | "remote",
     entries: FileEntry[],
     replaceTarget?: FileEntry,
+    sync = false,
+    retryOnly?: Set<string>,
   ) => {
-    const toSide: "local" | "remote" = fromSide === "local" ? "remote" : "local";
-    const fromKind = fromSide === "local" ? leftKind : rightKind;
-    const toKind = toSide === "local" ? leftKind : rightKind;
-    const targetBase = toSide === "local" ? localPath : remotePath;
-    if (replaceTarget && (!targetBase || entries.length !== 1 || entries[0].name !== replaceTarget.name)) {
-      throw new Error("对比文件已变化，请重新打开对比窗口");
+    if (task.current !== "idle") {
+      if (replaceTarget) throw Error("请等待当前传输结束");
+      return;
     }
-    if (!targetBase || entries.length === 0) return;
-
-    const setErr = toSide === "local" ? setLocalError : setRemoteError;
-    const reloadTarget = () =>
-      toSide === "local" ? loadLocal(targetBase, true) : loadRemote(targetBase, true);
-    const dirLabel: "upload" | "download" = fromSide === "local" ? "upload" : "download";
-
+    const forward = fromSide === "local";
+    const from = forward ? leftKind : rightKind;
+    const to = forward ? rightKind : leftKind;
+    const base = forward ? remotePath : localPath;
+    if (!base || !entries.length) return;
+    const setErr = forward ? setRemoteError : setLocalError;
+    const check = async () => {
+      while (task.current === "pause") await new Promise((resolve) => setTimeout(resolve, 100));
+      if (task.current === "cancel") throw Error("已取消传输");
+    };
+    removedFiles.current = new Set();
+    const options = {
+      removed: removedFiles.current,
+      onDone: (id: string, error?: string) => updateFile(id, { done: true, error }),
+      tab: tabId,
+      ftp: isFtp,
+      from,
+      to,
+      base,
+      sync,
+      retryOnly,
+      replace: replaceTarget,
+      list: listDirectory,
+      check,
+      include: (entry: FileEntry) =>
+        !matchesExcludePattern(entry.name, excludePatterns) &&
+        (!sync || includeEntry(entry, forward ? "left" : "right")),
+    };
+    let group = "";
+    let failure = "";
+    setRetry(null);
     setErr(null);
-    activeTargetSideRef.current = toSide;
-    let currentGroupId: string | null = null;
     try {
-      for (const entry of entries) {
-        const dst = replaceTarget?.path ?? (toKind === "local"
-            ? joinLocal(targetBase, entry.name)
-            : joinRemote(targetBase, entry.name));
-        if (entry.isDir) {
-          currentGroupId = beginDirTransferGroup(entry.name, dirLabel);
-        } else {
-          activeGroupIdRef.current = null;
-        }
-
-        if (fromKind === "local" && toKind === "remote") {
-          if (entry.isDir) {
-            if (isFtp) await api.ftpUploadDir(tabId, entry.path, dst, excludePatterns);
-            else
-              await api.sftpUploadDir(
-                tabId,
-                entry.path,
-                dst,
-                transferConcurrency,
-                excludePatterns,
-              );
-          } else {
-            if (isFtp) await api.ftpUpload(tabId, entry.path, dst, !!replaceTarget);
-            else await api.sftpUpload(tabId, entry.path, dst, !!replaceTarget);
-          }
-        } else if (fromKind === "remote" && toKind === "local") {
-          if (entry.isDir) {
-            if (isFtp) await api.ftpDownloadDir(tabId, entry.path, dst, excludePatterns);
-            else
-              await api.sftpDownloadDir(
-                tabId,
-                entry.path,
-                dst,
-                transferConcurrency,
-                excludePatterns,
-              );
-          } else {
-            if (isFtp) await api.ftpDownload(tabId, entry.path, dst, !!replaceTarget);
-            else await api.sftpDownload(tabId, entry.path, dst, !!replaceTarget);
-          }
-        } else if (fromKind === "local" && toKind === "local") {
-          await api.localCopy(
-            tabId,
-            entry.path,
-            dst,
-            entry.isDir,
-            transferConcurrency,
-            excludePatterns,
-          );
-        } else {
-          if (isFtp) {
-            throw new Error("FTP 暂不支持远程到远程直接复制");
-          }
-          await api.sftpCopy(
-            tabId,
-            entry.path,
-            dst,
-            entry.isDir,
-            transferConcurrency,
-            excludePatterns,
-          );
-        }
-
-        if (currentGroupId) {
-          finishDirTransferGroup(currentGroupId);
-          currentGroupId = null;
-        }
-        comparisonCache.invalidate(dst);
-        await reloadTarget();
+      await control("run");
+      const jobs = await planTransfer(entries, options);
+      if (!jobs.length) return;
+      await check();
+      group = crypto.randomUUID();
+      const direction = from === "local" ? "upload" : "download";
+      const batch: TransferGroup = {
+        id: group,
+        name: entries.length > 1 ? "批量传输" : entries[0].name,
+        isDir: jobs.length > 1 || entries[0].isDir,
+        direction,
+        done: false,
+        children: jobs.map(({ id, src }) => ({
+          transferId: id, tabId, direction, fileName: src.name, source: src.path,
+          transferred: 0, total: src.size, done: false, waiting: true,
+        })),
+      };
+      setTransferMinimized(false);
+      setTransferGroups((prev) => [batch, ...prev].slice(0, 50));
+      const failed = await runJobs(jobs, options, transferConcurrency);
+      await check();
+      if (failed.size) {
+        retryOnly = new Set(failed.keys());
+        const [file, reason] = [...failed][0];
+        throw Error(failed.size + " 项失败，" + file + " · " + reason);
       }
     } catch (e) {
-      const msg = String(e);
-      if (currentGroupId) finishDirTransferGroup(currentGroupId, msg);
-      if (replaceTarget) {
-        comparisonCache.invalidate(replaceTarget.path);
-        await reloadTarget();
-        throw e;
+      failure = String(e);
+      if (replaceTarget) throw e;
+      if (!failure.includes("已取消")) {
+        setErr(failure);
+        setRetry({
+          reason: failure,
+          run: () => void transferBetween(fromSide, entries, undefined, sync, retryOnly),
+        });
       }
-      setErr(`传输失败: ${msg}`);
+    } finally {
+      if (group) {
+        setTransferGroups((prev) => prev.map((g) => g.id !== group ? g : {
+          ...g, done: true, error: failure || undefined,
+          children: g.children.map((file) => file.done ? file : { ...file, done: true, error: failure || undefined }),
+        }));
+      }
+      comparisonCache.invalidate(base);
+      setActivity("");
+      await api.transferControl(tabId, "reset").catch(() => {});
+      task.current = "idle";
+      window.dispatchEvent(new CustomEvent("shellx:refresh-sftp", { detail: { tabId } }));
     }
   };
-
+  const removeFile = async (group: TransferGroup, file: TransferProgress) => {
+    if (!file.done) {
+      removedFiles.current.add(file.transferId);
+      const last = group.children.every((c) => c.done || removedFiles.current.has(c.transferId));
+      try {
+        if (last) await control("cancel");
+        else await api.transferControl(tabId, "remove", file.transferId);
+      } catch (err) {
+        removedFiles.current.delete(file.transferId);
+        throw err;
+      }
+    }
+    setTransferGroups((prev) => prev.flatMap((g) => {
+      if (g.id !== group.id) return [g];
+      const children = g.children.filter((c) => c.transferId !== file.transferId);
+      return children.length ? [{ ...g, children }] : [];
+    }));
+  };
+  const removeButton = (group: TransferGroup, file: TransferProgress) => (
+    <button
+      className="icon-btn transfer-remove"
+      title={file.done ? "移除传输记录" : "停止并移出队列，保留源文件"}
+      aria-label={`移出队列：${file.fileName}`}
+      disabled={!file.done && task.current === "cancel"}
+      onClick={(e) => {
+        e.stopPropagation();
+        void removeFile(group, file).catch((err) => setRemoteError(String(err)));
+      }}
+    >
+      <X size={13} />
+    </button>
+  );
   const handleUploadMany = (entries: FileEntry[]) => transferBetween("local", entries);
   const handleDownloadMany = (entries: FileEntry[]) => transferBetween("remote", entries);
   const handleUpload = (entry: FileEntry) => handleUploadMany([entry]);
@@ -1076,14 +1070,14 @@ export function SftpPane({
     }
   };
 
-  const handleEditInNotepad = async (side: "local" | "remote", entry: FileEntry) => {
+  const handleEditInEditor = async (side: "local" | "remote", entry: FileEntry) => {
     if (entry.isDir) return;
     const kind = side === "local" ? leftKind : rightKind;
     try {
-      await api.openInNotepad(tabId, kind, session.protocol, entry.path);
+      await api.openInEditor(tabId, kind, session.protocol, entry.path);
     } catch (e) {
       if (side === "local") setLocalError(String(e));
-      else setRemoteError(`打开记事本失败: ${e}`);
+      else setRemoteError(`打开外部编辑器失败: ${e}`);
     }
   };
 
@@ -1277,6 +1271,9 @@ export function SftpPane({
     const matched = list.filter((item) => selected.has(item.path));
     return matched.length > 0 ? matched : [ctxMenu.entry];
   }, [ctxMenu, sortedLocal, sortedRemote, localSelected, remoteSelected]);
+  const selectedLeft = useMemo(() => sortedLocal.filter((e) => localSelected.has(e.path)), [sortedLocal, localSelected]);
+  const selectedRight = useMemo(() => sortedRemote.filter((e) => remoteSelected.has(e.path)), [sortedRemote, remoteSelected]);
+  const transferState = task.current === "pause" || task.current === "cancel" ? activity : "";
   const contextPair = ctxTargets.length === 1 ? filePairs.get(ctxTargets[0].name) : undefined;
 
   return (
@@ -1311,7 +1308,19 @@ export function SftpPane({
                 {comparison.errors.size} 项未完整对比
               </span>
             )}
-            <span>含子目录 · 忽略修改时间 · 双击同名文件查看差异</span>
+            {(["local", "remote"] as const).map((side) => (
+              <button
+                key={side}
+                className="sync-pill"
+                disabled={!!activity || !comparison || comparison.running || comparison.errors.size > 0}
+                onClick={() =>
+                  transferBetween(side, side === "local" ? localEntries : remoteEntries, undefined, true)
+                }
+              >
+                {side === "local" ? "同步到右侧 →" : "← 同步到左侧"}
+              </button>
+            ))}
+            <span>预览后同步 · 不删除目标文件</span>
           </div>
         )}
         <div
@@ -1341,7 +1350,7 @@ export function SftpPane({
                 className={`sync-pill ${syncBrowse ? "active" : ""}`}
                 disabled={!localPath || !remotePath || loadingLocal || loadingRemote}
                 title="以当前两侧目录为起点，同步进入同名子目录或返回上级。越过起点前会询问是否退出同步。"
-                onClick={() => setSyncParents(syncBrowse ? null : [])}
+                onClick={() => {setFollow(false);setSyncParents(syncBrowse ? null : [])}}
               >
                 <Link2 size={13} />
                 同步浏览
@@ -1352,7 +1361,6 @@ export function SftpPane({
                 disabled={!compare && (!localPath || !remotePath || loadingLocal || loadingRemote)}
                 title="递归比较目录，同大小文件会读取内容并校验 SHA-256，忽略修改时间"
                 onClick={() => {
-                  if (!compare) setPairSort({ side: "local", sort: localSort });
                   setCompare(!compare);
                   setOnlyDifferences(false);
                 }}
@@ -1413,7 +1421,7 @@ export function SftpPane({
                 }}
                 onContextMenu={(e) => openContextMenu(e, "local", null)}
               >
-                <table className={compare ? "sftp-table aligned" : "sftp-table"}>
+                <table className="sftp-table aligned">
                 <thead>
                   <tr>
                     <th onClick={() => changeSort("local", "name")}>
@@ -1593,7 +1601,7 @@ export function SftpPane({
                 }}
                 onContextMenu={(e) => openContextMenu(e, "remote", null)}
               >
-                <table className={compare ? "sftp-table aligned" : "sftp-table"}>
+                <table className="sftp-table aligned">
                 <thead>
                   <tr>
                     <th onClick={() => changeSort("remote", "name")}>
@@ -1708,6 +1716,11 @@ export function SftpPane({
         {(() => {
           const activeCount = transferGroups.filter((g) => !g.done && !g.error).length;
           const doneCount = transferGroups.filter((g) => g.done && !g.error).length;
+          const summary = [
+            activeCount ? `${transferState || "进行中"} ${activeCount}` : transferState || (activity && "准备传输"),
+            transferGroups.length > 0 && `已完成 ${doneCount} / 共 ${transferGroups.length}`,
+            retry && "传输失败",
+          ].filter(Boolean).join(" · ");
           return (
             <div className={`transfer-panel ${transferMinimized ? "minimized" : ""}`}>
               {!transferMinimized && (
@@ -1725,11 +1738,52 @@ export function SftpPane({
               >
                 <div className="transfer-header-left">
                   <span className="transfer-title">传输队列</span>
-                  <span className="transfer-summary">
-                    {transferGroups.length === 0
-                      ? "暂无传输任务"
-                      : `${activeCount > 0 ? `进行中 ${activeCount} · ` : ""}已完成 ${doneCount} / 共 ${transferGroups.length}`}
+                  <span className="transfer-summary" title={retry?.reason}>
+                    {summary || "暂无传输任务"}
                   </span>
+                  <div className="transfer-header-actions" title="" onClick={(e) => e.stopPropagation()}>
+                    {activity ? (
+                      <>
+                        <button
+                          className="transfer-action-btn"
+                          disabled={task.current === "cancel"}
+                          onClick={() => control(task.current === "pause" ? "run" : "pause")}
+                        >
+                          {task.current === "pause" ? <Play size={12} /> : <Pause size={12} />}
+                          {task.current === "pause" ? "全部恢复" : "全部暂停"}
+                        </button>
+                        <button
+                          className="transfer-action-btn"
+                          disabled={task.current === "cancel"}
+                          onClick={() => control("cancel")}
+                        >
+                          <X size={12} />全部停止
+                        </button>
+                      </>
+                    ) : retry ? (
+                      <>
+                        <button className="transfer-action-btn" title={retry.reason} onClick={retry.run}>
+                          <RefreshCw size={12} />重新检查并重试
+                        </button>
+                        <button className="icon-btn" title="关闭重试提示" onClick={() => setRetry(null)}>
+                          <X size={12} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {selectedLeft.length > 0 && (
+                          <button className="transfer-action-btn" disabled={!remotePath} onClick={() => handleUploadMany(selectedLeft)}>
+                            <Play size={12} />开始传输 · 左 → 右 ({selectedLeft.length})
+                          </button>
+                        )}
+                        {selectedRight.length > 0 && (
+                          <button className="transfer-action-btn" disabled={!localPath} onClick={() => handleDownloadMany(selectedRight)}>
+                            <Play size={12} />开始传输 · 右 → 左 ({selectedRight.length})
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
                 <div
                   className="transfer-header-actions"
@@ -1766,12 +1820,13 @@ export function SftpPane({
                         <th style={{ width: 180 }}>进度</th>
                         <th style={{ width: 150 }}>大小</th>
                         <th style={{ width: 88 }}>状态</th>
+                        <th style={{ width: 54 }}>移除</th>
                       </tr>
                     </thead>
                     <tbody>
                       {transferGroups.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="transfer-empty-row">
+                          <td colSpan={5} className="transfer-empty-row">
                             暂无传输任务，双击或右键传输文件/文件夹即可在此查看进度
                           </td>
                         </tr>
@@ -1793,13 +1848,11 @@ export function SftpPane({
                               : totalBytes > 0
                                 ? Math.min(99, Math.round((transferredBytes / totalBytes) * 100))
                                 : 0;
-                          const statusText = isErr
+                          const statusText = errText?.includes("已取消") ? "已停止" : isErr
                             ? "失败"
                             : group.done
                               ? "已完成"
-                              : group.direction === "upload"
-                                ? "上传中"
-                                : "下载中";
+                              : transferState || (group.children.every((c) => c.waiting) ? "等待中" : group.direction === "upload" ? "上传中" : "下载中");
                           const expanded = group.isDir && expandedGroups.has(group.id);
 
                           return (
@@ -1874,6 +1927,7 @@ export function SftpPane({
                                 >
                                   {statusText}
                                 </td>
+                                <td>{!group.isDir && removeButton(group, group.children[0])}</td>
                               </tr>
                               {expanded &&
                                 group.children.map((child) => {
@@ -1886,18 +1940,16 @@ export function SftpPane({
                                       : child.done
                                         ? 100
                                         : 0;
-                                  const cPct = child.done ? 100 : Math.min(99, rawPct);
+                                  const cPct = child.done && !child.error ? 100 : Math.min(99, rawPct);
                                   const cErr = Boolean(child.error);
-                                  const cStatus = cErr
+                                  const cStatus = child.error?.includes("已取消") ? "已停止" : cErr
                                     ? "失败"
                                     : child.done
                                       ? "已完成"
-                                      : child.direction === "upload"
-                                        ? "上传中"
-                                        : "下载中";
+                                      : transferState || (child.waiting ? "等待中" : child.direction === "upload" ? "上传中" : "下载中");
                                   return (
                                     <tr key={child.transferId} className="transfer-child-row">
-                                      <td title={child.fileName}>
+                                      <td title={child.source ?? child.fileName}>
                                         <div className="transfer-child-name">
                                           <File size={12} color="#8a8a8a" style={{ flexShrink: 0 }} />
                                           <span className="sftp-name-text">{child.fileName}</span>
@@ -1924,6 +1976,7 @@ export function SftpPane({
                                       >
                                         {cStatus}
                                       </td>
+                                      <td>{removeButton(group, child)}</td>
                                     </tr>
                                   );
                                 })}
@@ -1967,9 +2020,42 @@ export function SftpPane({
       {ctxMenu && (
         <div
           className="ctx-menu"
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth-210), top: Math.max(4, Math.min(ctxMenu.y, window.innerHeight-420)), maxHeight:"min(410px, 90vh)", overflowY:"auto" }}
           onClick={(e) => e.stopPropagation()}
         >
+          {ctxTargets.length > 0 && (ctxMenu.side === "local" ? leftKind : rightKind) === "remote" && (
+            <>
+              <button
+                className="ctx-item"
+                onClick={async () => {
+                  setCtxMenu(null);
+                  try {
+                    await changePermissions(tabId, isFtp, ctxTargets, listDirectory);
+                    refreshComparison();
+                  } catch (e) {
+                    await promptForm("权限修改失败", String(e), []);
+                  }
+                }}
+              >
+                修改权限…
+              </button>
+              {!isFtp && ctxTargets.length === 1 && ctxTargets[0].isDir && (
+                <button
+                  className="ctx-item"
+                  onClick={async () => {
+                    setCtxMenu(null);
+                    const path = ctxTargets[0].path;
+                    if (/[\x00-\x1f]/.test(path)) return;
+                    const cmd = "cd -- '" + path.replaceAll("'", "'\\''") + "'";
+                    if (await promptForm("发送到当前终端", cmd, ["执行"]))
+                      await api.sshWrite(tabId, cmd + "\r");
+                  }}
+                >
+                  终端进入目录
+                </button>
+              )}
+            </>
+          )}
           {contextPair && (
             <button className="ctx-item" onClick={() => {
               setCtxMenu(null);
@@ -2002,11 +2088,11 @@ export function SftpPane({
                 const { side } = ctxMenu;
                 const entry = ctxTargets[0];
                 setCtxMenu(null);
-                handleEditInNotepad(side, entry);
+                handleEditInEditor(side, entry);
               }}
             >
               <FileText size={13} />
-              记事本编辑
+              外部编辑器编辑
             </button>
           )}
           {ctxTargets.length > 0 &&
@@ -2109,6 +2195,25 @@ export function SftpPane({
               >
                 <Eye size={13} />
                 管理排除文件 ({hiddenEntriesList.length})
+              </button>
+            </>
+          )}
+          {!isFtp && (ctxMenu.side === "local" ? leftKind : rightKind) === "remote" && (
+            <>
+              <div className="ctx-sep" />
+              <button
+                className="ctx-item"
+                aria-pressed={follow}
+                title="需要远程 Shell 输出 OSC 7 工作目录"
+                onClick={() => {
+                  setCtxMenu(null);
+                  setSyncParents(null);
+                  setFollow((v) => !v);
+                }}
+              >
+                <TerminalIcon size={13} />
+                <span>跟随终端</span>
+                {follow && <Check className="ctx-shortcut" size={13} />}
               </button>
             </>
           )}
