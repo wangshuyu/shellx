@@ -494,6 +494,132 @@ pub fn change_group(
     Ok(settings.custom_groups)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XshellFileEntry {
+    pub relative_path: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct XshellScanResult {
+    pub roots: Vec<String>,
+    pub files: Vec<XshellFileEntry>,
+}
+
+fn collect_xshell_roots(base: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for app in ["Xshell", "Xftp"] {
+        let legacy = base.join("NetSarang").join(app).join("Sessions");
+        if legacy.is_dir() {
+            out.push(legacy);
+        }
+    }
+    let ns_computer = base.join("NetSarang Computer");
+    if let Ok(entries) = fs::read_dir(ns_computer) {
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if !child.is_dir() {
+                continue;
+            }
+            for candidate in [
+                child.join("Xshell").join("Sessions"),
+                child.join("Xftp").join("Sessions"),
+                child.join("Sessions"),
+            ] {
+                if candidate.is_dir() {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+}
+
+fn scan_xshell_dir(root: &std::path::Path, files: &mut Vec<XshellFileEntry>) {
+    const MAX_FILES: usize = 2000;
+    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if files.len() >= MAX_FILES {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if files.len() >= MAX_FILES {
+                break;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() || meta.len() > MAX_BYTES {
+                continue;
+            }
+            let is_session = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("xsh") || e.eq_ignore_ascii_case("xfp"))
+                .unwrap_or(false);
+            if !is_session {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push(XshellFileEntry {
+                relative_path: rel,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+}
+
+#[tauri::command]
+pub fn scan_xshell_files() -> Result<XshellScanResult, String> {
+    let mut bases = Vec::new();
+    if let Some(doc) = dirs::document_dir() {
+        bases.push(doc);
+    }
+    if let Some(data) = dirs::data_dir() {
+        bases.push(data);
+    }
+    if let Some(home) = dirs::home_dir() {
+        bases.push(home.join("Documents"));
+        bases.push(home.join("OneDrive").join("Documents"));
+        bases.push(home.join("OneDrive").join("文档"));
+    }
+
+    let mut candidates = Vec::new();
+    for base in bases {
+        collect_xshell_roots(&base, &mut candidates);
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = Vec::new();
+    let mut files = Vec::new();
+    for root in candidates {
+        let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        roots.push(root.to_string_lossy().into_owned());
+        scan_xshell_dir(&root, &mut files);
+    }
+
+    Ok(XshellScanResult { roots, files })
+}
+
 #[cfg(test)]
 mod group_tests {
     use super::*;

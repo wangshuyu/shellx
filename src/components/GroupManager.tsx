@@ -1,13 +1,27 @@
+import { ask } from "@tauri-apps/plugin-dialog";
 import { DEFAULT_GROUP, folderLabel } from "../sessionFolders";
 import { useRef, useState } from "react";
 import { Folder, X } from "lucide-react";
 import type { SessionConfig } from "../types";
 
-type EditAction = { kind: "add" } | { kind: "rename" | "delete"; group: string };
-export type GroupAction = EditAction | { kind: "create" };
+type EditAction = { kind: "add" } | { kind: "rename"; group: string };
+export type GroupManagerAction = EditAction | { kind: "create" };
+export type GroupAction = GroupManagerAction | { kind: "delete"; group: string };
+
+export function confirmDeleteGroup(group: string, sessionCount: number): Promise<boolean> {
+  const extra = sessionCount > 0
+    ? `\n其中 ${sessionCount} 个会话将移至默认文件夹，所有会话都会保留。`
+    : "";
+  return ask(`确认删除文件夹「${folderLabel(group)}」？${extra}`, {
+    title: "确认删除",
+    kind: "warning",
+    okLabel: "删除",
+    cancelLabel: "取消",
+  });
+}
 
 interface Props {
-  initial: GroupAction;
+  initial: GroupManagerAction;
   groups: string[];
   sessions: SessionConfig[];
   onChange: (oldName: string | null, newName: string | null) => Promise<void>;
@@ -32,20 +46,35 @@ export function GroupManager({ initial, groups, sessions, onChange, onClose }: P
     setError("");
     setAction(next);
     setName(next.kind === "rename" ? next.group : "");
-    if (next.kind !== "delete") requestAnimationFrame(() => input.current?.select());
+    requestAnimationFrame(() => input.current?.select());
   };
 
   const save = async () => {
     if (busy) return;
     const oldName = action.kind === "add" ? null : action.group;
-    const newName = action.kind === "delete" ? null : name.trim();
-    if (newName === "") return setError("请输入文件夹名称");
-    if (newName && (newName === "默认文件夹" || groups.includes(newName))) return setError("该文件夹名称已存在");
+    const newName = name.trim();
+    if (!newName) return setError("请输入文件夹名称");
+    if (newName === "默认文件夹" || groups.includes(newName)) return setError("该文件夹名称已存在");
     setBusy(true);
     try {
       await onChange(oldName, newName);
       if (createOnly) return onClose();
       start({ kind: "add" });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (group: string) => {
+    if (busy) return;
+    setError("");
+    if (!(await confirmDeleteGroup(group, counts.get(group) ?? 0))) return;
+    setBusy(true);
+    try {
+      await onChange(group, null);
+      if (action.kind === "rename" && action.group === group) start({ kind: "add" });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -66,39 +95,26 @@ export function GroupManager({ initial, groups, sessions, onChange, onClose }: P
         </div>
         <div className="modal-body">
           {action.kind === "rename" && <div>重命名「{folderLabel(action.group)}」</div>}
-          {action.kind === "delete" ? (
-            <>
-              <div>
-                确认删除「{folderLabel(action.group)}」？
-                {counts.has(action.group) && `其中 ${counts.get(action.group)} 个会话将移至默认文件夹，所有会话都会保留。`}
-              </div>
-              <div className="group-row">
-                <button className="btn" autoFocus disabled={busy} onClick={() => start({ kind: "add" })}>取消</button>
-                <button className="btn" style={{ color: "var(--danger)" }} disabled={busy} onClick={save}>确认删除</button>
-              </div>
-            </>
-          ) : (
-            <div className="group-row">
-              <input
-                ref={input}
-                autoFocus
-                disabled={busy}
-                placeholder="输入文件夹名称"
-                aria-label="文件夹名称"
-                value={name}
-                onChange={(e) => { setName(e.target.value); setError(""); }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) void save();
-                }}
-              />
-              <button className="btn btn-primary" disabled={busy} onClick={save}>
-                {action.kind === "add" ? "新建文件夹" : "保存"}
-              </button>
-              {action.kind === "rename" && (
-                <button className="btn" disabled={busy} onClick={() => start({ kind: "add" })}>取消</button>
-              )}
-            </div>
-          )}
+          <div className="group-row">
+            <input
+              ref={input}
+              autoFocus
+              disabled={busy}
+              placeholder="输入文件夹名称"
+              aria-label="文件夹名称"
+              value={name}
+              onChange={(e) => { setName(e.target.value); setError(""); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) void save();
+              }}
+            />
+            <button className="btn btn-primary" disabled={busy} onClick={save}>
+              {action.kind === "add" ? "新建文件夹" : "保存"}
+            </button>
+            {action.kind === "rename" && (
+              <button className="btn" disabled={busy} onClick={() => start({ kind: "add" })}>取消</button>
+            )}
+          </div>
           {error && <div role="alert" style={{ color: "var(--danger)" }}>{error}</div>}
           {!createOnly && (
             <div className="group-list">
@@ -110,7 +126,7 @@ export function GroupManager({ initial, groups, sessions, onChange, onClose }: P
                   {group !== DEFAULT_GROUP && (
                     <>
                       <button className="btn btn-sm" disabled={busy} onClick={() => start({ kind: "rename", group })}>重命名</button>
-                      <button className="btn btn-sm" disabled={busy} onClick={() => start({ kind: "delete", group })}>删除</button>
+                      <button className="btn btn-sm" disabled={busy} onClick={() => void remove(group)}>删除</button>
                     </>
                   )}
                 </div>

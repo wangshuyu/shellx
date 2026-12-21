@@ -20,29 +20,40 @@ export function parseXshell(path: string, bytes: Uint8Array): SessionConfig {
     if (m && ["connection", "connection:authentication", "session", ""].includes(section))
       fields.set(m[1].toLowerCase(), m[2]);
   }
+  const isXfp = /\.xfp$/i.test(path);
   const host = fields.get("host") || "";
-  const port = Number(fields.get("port") || 22);
-  const protocol = (fields.get("protocol") || "SSH").toUpperCase();
+  const rawProto = (fields.get("protocol") || (isXfp ? "SFTP" : "SSH")).toUpperCase();
+  let protocol: "ssh" | "ftp";
+  let defaultMode: "shell" | "sftp";
+  if (rawProto === "FTP" || (isXfp && rawProto === "1")) {
+    protocol = "ftp";
+    defaultMode = "sftp";
+  } else if (["SSH", "SSH2", "SFTP"].includes(rawProto) || (isXfp && rawProto === "0")) {
+    protocol = "ssh";
+    defaultMode = isXfp || rawProto === "SFTP" ? "sftp" : "shell";
+  } else {
+    throw Error("仅支持有效的 SSH / SFTP / FTP 配置");
+  }
+  const port = Number(fields.get("port") || (protocol === "ftp" ? 21 : 22));
   if (
-    !["SSH", "SSH2", "SFTP"].includes(protocol) ||
     !host ||
     /[\s\x00-\x1f]/.test(host) ||
     !Number.isInteger(port) ||
     port < 1 ||
     port > 65535
   )
-    throw Error("仅支持有效的 SSH / SFTP 配置");
+    throw Error("仅支持有效的 SSH / SFTP / FTP 配置");
   const parts = path.split(/[\\/]/);
-  const name = parts.pop()!.replace(/\.xsh$/i, "");
+  const name = parts.pop()!.replace(/\.(xsh|xfp)$/i, "");
   return {
     id: "",
     name: name || host,
-    group: fields.get("group") || parts.at(-1) || "Xshell",
+    group: fields.get("group") || parts.at(-1) || (isXfp ? "Xftp" : "Xshell"),
     host,
     port,
-    protocol: "ssh",
+    protocol,
     username: fields.get("username") || fields.get("user") || "",
     authType: "password",
-    defaultMode: protocol === "SFTP" ? "sftp" : "shell",
+    defaultMode,
   };
 }

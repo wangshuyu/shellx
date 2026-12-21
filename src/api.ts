@@ -13,6 +13,7 @@ import type {
   MasterPasswordStatus,
   SessionConfig,
   UpdateCheckResult,
+  XshellScanResult,
 } from "./types";
 
 export const api = {
@@ -29,6 +30,7 @@ export const api = {
   changeGroup: (oldName: string | null, newName: string | null) =>
     invoke<string[]>("change_group", { oldName, newName }),
   importSessions: (incoming: SessionConfig[]) => invoke<SessionConfig[]>("import_sessions", { incoming }),
+  scanXshellFiles: () => invoke<XshellScanResult>("scan_xshell_files"),
   upsertSession: (session: SessionConfig) => invoke<SessionConfig[]>("upsert_session", { session }),
   deleteSession: (id: string) => invoke<SessionConfig[]>("delete_session", { id }),
 

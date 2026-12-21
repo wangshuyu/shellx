@@ -84,6 +84,7 @@ pub fn run() {
             store::list_sessions,
             store::upsert_session,
             store::import_sessions,
+            store::scan_xshell_files,
             store::change_group,
             store::move_session,
             store::delete_session,

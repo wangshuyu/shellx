@@ -142,6 +142,16 @@ export interface GitHubBackupResult {
 
 export type QuickCommand = { name: string; group: string; text: string; scope: string };
 
+export interface XshellFileEntry {
+  relativePath: string;
+  dataBase64: string;
+}
+
+export interface XshellScanResult {
+  roots: string[];
+  files: XshellFileEntry[];
+}
+
 export interface GitHubRestoreResult {
   commands?: QuickCommand[] | null;
   sessions: SessionConfig[];

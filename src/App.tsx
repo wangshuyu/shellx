@@ -20,7 +20,8 @@ import { api } from "./api";
 import { BottomLogPanel } from "./components/BottomLogPanel";
 import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
 import { LayoutControls } from "./components/LayoutControls";
-import { GroupManager, type GroupAction } from "./components/GroupManager";
+import { confirmDeleteGroup, GroupManager, type GroupAction, type GroupManagerAction } from "./components/GroupManager";
+import { promptForm } from "./components/Prompt";
 import { SessionManagerPane } from "./components/SessionManagerPane";
 import { SessionModal } from "./components/SessionModal";
 import { SessionSidebar } from "./components/SessionSidebar";
@@ -156,7 +157,7 @@ function createSessionTab(session: SessionConfig): OpenTab {
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
-  const [groupAction, setGroupAction] = useState<GroupAction | null>(null);
+  const [groupAction, setGroupAction] = useState<GroupManagerAction | null>(null);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -448,6 +449,16 @@ export default function App() {
     }
   };
 
+  const handleManageGroups = async (action: GroupAction) => {
+    if (action.kind === "delete") {
+      const count = sessions.filter((s) => (s.group.trim() || DEFAULT_GROUP) === action.group).length;
+      if (!(await confirmDeleteGroup(action.group, count))) return;
+      await handleGroupChange(action.group, null);
+      return;
+    }
+    setGroupAction(action);
+  };
+
   const openNewSessionModal = (group?: string) => {
     setEditingSession(null);
     setNewSessionGroup(group);
@@ -462,7 +473,7 @@ export default function App() {
     api.patchAppSettings({ customGroups: cleaned, backupDirty: false }).catch(console.error);
   };
 
-  const openSessionTab = useCallback((session: SessionConfig, forceNew = false) => {
+  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false) => {
     if (!forceNew) {
       const existing = tabs.find((t) => t.session.id === session.id);
       if (existing) {
@@ -470,10 +481,57 @@ export default function App() {
         return;
       }
     }
-    const newTab = createSessionTab(session);
+    let resolved = session;
+    if (session.authType === "password" && !session.password) {
+      const data = await promptForm(
+        `输入密码 · ${session.name}`,
+        <>
+          <small>
+            {session.username ? `${session.username}@` : ""}
+            {session.host}:{session.port}
+          </small>
+          {!session.username && (
+            <label>
+              用户名
+              <input name="username" autoFocus required placeholder="请输入用户名" autoComplete="off" />
+            </label>
+          )}
+          <label>
+            密码
+            <input
+              name="password"
+              type="password"
+              autoFocus={!!session.username}
+              placeholder="请输入密码（留空则尝试空密码）"
+              autoComplete="off"
+            />
+          </label>
+          <label>
+            <input name="remember" type="checkbox" defaultChecked />
+            记住密码并保存到该会话
+          </label>
+        </>,
+        ["连接"],
+      );
+      if (!data) return;
+      const password = String(data.get("password") ?? "");
+      const username = session.username || String(data.get("username") ?? "").trim();
+      resolved = { ...session, username, password };
+      if (data.has("remember") && session.id) {
+        try {
+          const updated = await api.upsertSession(resolved);
+          setSessions(updated);
+          markBackupDirty();
+          resolved = updated.find((s) => s.id === session.id) ?? resolved;
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    }
+    const newTab = createSessionTab(resolved);
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
-  }, [tabs]);
+  }, [tabs, markBackupDirty]);
 
   const switchMode = useCallback((tabId: string, mode: TabMode) => {
     setSplitView(false);
@@ -874,7 +932,7 @@ export default function App() {
               onMove={updateSidebarSession}
               onDuplicate={handleDuplicate}
               onDelete={handleDelete}
-              onManageGroups={setGroupAction}
+              onManageGroups={handleManageGroups}
               onAddSession={openNewSessionModal}
             />
             <div
@@ -1213,7 +1271,7 @@ export default function App() {
           }}
           visible={isManagerActive}
           groups={existingGroups}
-          onManageGroups={setGroupAction}
+          onManageGroups={handleManageGroups}
           sessions={sessions}
           showOnStartup={showOnStartup}
           onToggleShowOnStartup={handleToggleShowOnStartup}
