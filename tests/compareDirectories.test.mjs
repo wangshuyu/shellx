@@ -6,6 +6,68 @@ const file = (name, size = 1, modified = 1) => ({ name, path: name, size, modifi
 const dir = (path) => ({ ...file(path.split("/").at(-1)), path, isDir: true });
 const all = () => true;
 
+test("returning from 1/1-1 reuses 2 and 3, including after refreshing only 1/1-1", async () => {
+  const cache = new ComparisonCache();
+  const tree = {
+    root: [dir("root/1"), dir("root/2"), dir("root/3")],
+    "root/1": [dir("root/1/1-1"), dir("root/1/1-2")],
+    "root/1/1-1": [file("root/1/1-1/a")],
+    "root/1/1-2": [file("root/1/1-2/b")],
+    "root/2": [file("root/2/c")],
+    "root/3": [file("root/3/d")],
+  };
+  const reads = [];
+  let changed = false;
+  async function visit(path) {
+    let result;
+    const entries = tree[path];
+    const current = dir(path);
+    await compareDirectories(entries, entries, all, async (_, child) => {
+      reads.push(child);
+      return { path: child, entries: tree[child] };
+    }, async (side, entry) => {
+      reads.push(entry.path);
+      return changed && entry.path.endsWith("/a") ? side : "same";
+    }, new AbortController().signal, update => { result = update; }, cache, 3,
+    path === "root" ? undefined : [current, current]);
+    return result;
+  }
+  await visit("root");
+  reads.length = 0;
+  await visit("root/1");
+  await visit("root/1/1-1");
+  assert.deepEqual(reads, []);
+  changed = true;
+  cache.invalidate("root/1/1-1");
+  await visit("root/1/1-1");
+  assert.deepEqual(reads, ["root/1/1-1/a", "root/1/1-1/a"]);
+  reads.length = 0;
+  assert.equal((await visit("root/1")).differences.get("1-1"), "nested");
+  const parent = await visit("root");
+  assert.deepEqual(Object.fromEntries(parent.differences), { 1: "nested" });
+  assert.deepEqual([parent.listedNow, parent.checkedNow, parent.reused], [0, 0, 9]);
+  assert.deepEqual(reads, []);
+});
+
+test("an interrupted sibling resumes at the unfinished file without relisting it", async () => {
+  const cache = new ComparisonCache();
+  const entries = [dir("2")];
+  const controller = new AbortController();
+  await compareDirectories(entries, entries, all,
+    async () => ({ path: "2", entries: [file("2/a"), file("2/b")] }),
+    async (_, entry) => {
+      if (entry.name === "2/b") controller.abort();
+      return "same";
+    }, controller.signal, () => {}, cache, 1);
+  const reads = [];
+  let result;
+  await compareDirectories(entries, entries, all, assert.fail,
+    async (_, entry) => { reads.push(entry.name); return "same"; },
+    new AbortController().signal, update => { result = update; }, cache);
+  assert.deepEqual(reads, ["2/b", "2/b"]);
+  assert.deepEqual([result.listedNow, result.checkedNow, result.reused], [0, 1, 2]);
+});
+
 test("a shared pool fills all slots inside a single folder and isolates subtree caches", async () => {
   const cache = new ComparisonCache();
   const root = [dir("root")];

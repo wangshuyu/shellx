@@ -1029,6 +1029,19 @@ select:focus {
   cursor: default;
 }
 
+.sftp-table.aligned td {
+  height: 32px;
+  line-height: 18px;
+}
+
+.sftp-table.aligned .sftp-diff {
+  line-height: 16px;
+}
+
+.sftp-table.aligned tr[aria-hidden] {
+  pointer-events: none;
+}
+
 .sftp-table tbody tr:hover td {
   background: #1f1f1f;
 }

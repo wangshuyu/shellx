@@ -1,9 +1,10 @@
+use crate::mtime;
 use crate::sftp::{
     matches_exclude_pattern, resume_offset, sanitize_windows_filename, DirListing, FileEntry, TransferProgress,
 };
 use crate::store::SessionConfig;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -218,7 +219,9 @@ fn upload_single_ftp(
 ) -> Result<(), String> {
     let mut file =
         std::fs::File::open(local_path).map_err(|e| format!("打开本地文件失败: {e}"))?;
-    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let source = file.metadata().ok();
+    let total = source.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = source.and_then(|m| m.modified().ok());
 
     let remote_size = stream.size(remote_path).unwrap_or(0) as u64;
     let resume_offset = resume_offset(remote_size, total, overwrite);
@@ -259,6 +262,7 @@ fn upload_single_ftp(
             .put_file(remote_path, &mut file)
             .map_err(|e| format!("FTP 上传失败: {e}"))?;
     }
+    mtime::set_ftp(stream, remote_path, modified);
 
     let _ = app.emit(
         "sftp:progress",
@@ -295,6 +299,7 @@ fn download_single_ftp(
         _ => local_path.to_path_buf(),
     };
     let local_path = sanitized_local.as_path();
+    let modified = mtime::read_ftp(stream, remote_path);
     let total = stream.size(remote_path).unwrap_or(0) as u64;
     let local_size = std::fs::metadata(local_path).ok().map(|m| m.len()).unwrap_or(0);
     let resume_offset = resume_offset(local_size, total, overwrite);
@@ -333,16 +338,19 @@ fn download_single_ftp(
         })
         .map_err(|e| format!("FTP 下载失败: {e}"))?;
 
+    let mut lf = std::fs::OpenOptions::new()
+        .write(true)
+        .create(resume_offset == 0)
+        .truncate(resume_offset == 0)
+        .open(local_path)
+        .map_err(|e| format!("打开本地文件失败: {e}"))?;
     if resume_offset > 0 {
-        let mut lf = std::fs::OpenOptions::new()
-            .append(true)
-            .open(local_path)
-            .map_err(|e| format!("追加写入本地文件失败: {e}"))?;
-        lf.write_all(&data)
-            .map_err(|e| format!("写入本地文件失败: {e}"))?;
-    } else {
-        std::fs::write(local_path, &data).map_err(|e| format!("写入本地文件失败: {e}"))?;
+        lf.seek(SeekFrom::Start(resume_offset))
+            .map_err(|e| format!("定位本地文件断点失败: {e}"))?;
     }
+    lf.write_all(&data).map_err(|e| format!("写入本地文件失败: {e}"))?;
+    mtime::set_local(&lf, modified);
+    drop(lf);
 
     let final_len = resume_offset + data.len() as u64;
     let _ = app.emit(

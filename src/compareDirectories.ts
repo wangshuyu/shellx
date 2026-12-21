@@ -37,10 +37,13 @@ export interface Comparison {
   checked: number;
   errors: Map<string, string>;
   reused: number;
+  listedNow: number;
+  checkedNow: number;
   running: boolean;
 }
 
 type Summary = Pick<Comparison, "count" | "scanned" | "checked">;
+type PendingLevel = { paths: string; count: number; children: Pair[] };
 
 function pairKey([a, b]: Pair) {
   return JSON.stringify([a.path, b.path, a.isDir, a.size, b.size, a.modified, b.modified]);
@@ -48,31 +51,69 @@ function pairKey([a, b]: Pair) {
 
 // Scoped to one tab, connection, pane arrangement and set of visibility rules.
 export class ComparisonCache {
-  private results = new Map<string, Summary>();
+  // A large folder's file hashes must not evict the summaries of its siblings.
+  private files = new Map<string, Summary>();
+  private directories = new Map<string, Summary>();
+  private levels = new Map<string, PendingLevel>();
+  private pendingPairs = 0;
   private revision = 0;
 
   get generation() { return this.revision; }
 
-  get(pair: Pair) { return this.results.get(pairKey(pair)); }
+  get(pair: Pair) {
+    return (pair[0].isDir ? this.directories : this.files).get(pairKey(pair));
+  }
+
+  pending(pair: Pair) { return this.levels.get(pairKey(pair)); }
+
+  private forgetLevel(key: string) {
+    const level = this.levels.get(key);
+    if (!level) return;
+    this.pendingPairs -= level.children.length;
+    this.levels.delete(key);
+  }
+
+  // Remember the listing until all of its children finish, even across navigation.
+  remember(pair: Pair, level: PendingLevel, generation: number) {
+    if (generation !== this.revision || !level.children.length) return;
+    const key = pairKey(pair);
+    this.forgetLevel(key);
+    this.levels.set(key, level);
+    this.pendingPairs += level.children.length;
+    while (this.pendingPairs > 50000) this.forgetLevel(this.levels.keys().next().value!);
+  }
 
   save(pair: Pair, result: Summary, generation: number) {
     if (generation !== this.revision) return;
-    if (this.results.size >= 50000) this.results.delete(this.results.keys().next().value!);
-    this.results.set(pairKey(pair), result);
+    const results = pair[0].isDir ? this.directories : this.files;
+    const key = pairKey(pair);
+    if (pair[0].isDir) this.forgetLevel(key);
+    results.delete(key);
+    if (results.size >= 50000) results.delete(results.keys().next().value!);
+    results.set(key, result);
   }
 
   clear() {
     this.revision++;
-    this.results.clear();
+    this.files.clear();
+    this.directories.clear();
+    this.levels.clear();
+    this.pendingPairs = 0;
   }
 
-  invalidate(path: string) {
+  invalidate(...paths: string[]) {
     this.revision++;
     const within = (child: string, parent: string) =>
-      child === parent || child.startsWith(parent + "/") || child.startsWith(parent + "\\");
-    for (const key of this.results.keys()) {
-      const [a, b] = JSON.parse(key) as [string, string];
-      if ([a, b].some((p) => within(p, path) || within(path, p))) this.results.delete(key);
+      child === parent || child.startsWith(parent.replace(/[\\/]+$/, "") + "/") ||
+      child.startsWith(parent.replace(/[\\/]+$/, "") + "\\");
+    for (const results of [this.files, this.directories, this.levels]) {
+      for (const key of results.keys()) {
+        const [a, b] = JSON.parse(key) as [string, string];
+        if (paths.some(path => [a, b].some(p => within(p, path) || within(path, p)))) {
+          if (results === this.levels) this.forgetLevel(key);
+          else results.delete(key);
+        }
+      }
     }
   }
 }
@@ -84,17 +125,20 @@ export async function compareDirectories(
   signal: AbortSignal, update: (result: Comparison) => void,
   cache = new ComparisonCache(),
   concurrency = 3,
+  currentDirectory?: Pair,
 ) {
   if (signal.aborted) return;
   const generation = cache.generation;
   const { differences, pending } = compareLevel(left, right, include);
   const totals: Summary = { count: differences.size, scanned: 0, checked: 0 };
   let reused = 0;
+  let listedNow = 0;
+  let checkedNow = 0;
   const errors = new Map<string, string>();
   let lastUpdate = 0;
   function publish(running: boolean) {
     lastUpdate = Date.now();
-    update({ differences: new Map(differences), ...totals, reused, errors: new Map(errors), running });
+    update({ differences: new Map(differences), ...totals, reused, listedNow, checkedNow, errors: new Map(errors), running });
   }
 
   // Each directory owns its counters. Concurrent siblings must not contribute
@@ -156,20 +200,29 @@ export async function compareDirectories(
     const [a, b] = job.pair;
     try {
       if (a.isDir) {
-        const [l, r] = await Promise.allSettled([list("left", a.path), list("right", b.path)]);
-        if (signal.aborted) return;
-        if (l.status === "rejected") throw l.reason;
-        if (r.status === "rejected") throw r.reason;
-        job.paths = JSON.stringify([l.value.path, r.value.path]);
+        let level = cache.pending(job.pair);
+        if (!level) {
+          listedNow++;
+          const [l, r] = await Promise.allSettled([list("left", a.path), list("right", b.path)]);
+          if (signal.aborted) return;
+          if (l.status === "rejected") throw l.reason;
+          if (r.status === "rejected") throw r.reason;
+          const { differences, pending } = compareLevel(l.value.entries, r.value.entries, include);
+          level = { paths: JSON.stringify([l.value.path, r.value.path]), count: differences.size, children: pending.reverse() };
+          cache.remember(job.pair, level, generation);
+        } else {
+          reused++;
+        }
+        job.paths = level.paths;
         for (let p = job.parent; p; p = p.parent) {
           if (p.paths === job.paths) throw new Error("重复目录路径");
         }
-        const level = compareLevel(l.value.entries, r.value.entries, include);
         job.summary.scanned = 1;
-        job.summary.count = level.differences.size;
+        job.summary.count = level.count;
         add(totals, job.summary);
-        for (const child of level.pending.reverse()) schedule(child, job);
+        for (const child of level.children) schedule(child, job);
       } else {
+        checkedNow++;
         const [l, r] = await Promise.allSettled([digest("left", a), digest("right", b)]);
         if (signal.aborted) return;
         if (l.status === "rejected") throw l.reason;
@@ -208,5 +261,10 @@ export async function compareDirectories(
     }
     pump();
   });
-  if (!signal.aborted) publish(false);
+  if (signal.aborted) return;
+  // A scan started inside a folder also completes that folder's row in its parent.
+  if (currentDirectory && !errors.size) {
+    cache.save(currentDirectory, { ...totals, scanned: totals.scanned + 1 }, generation);
+  }
+  publish(false);
 }

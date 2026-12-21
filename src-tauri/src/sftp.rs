@@ -1,4 +1,5 @@
 use crate::ftp::FtpState;
+use crate::mtime;
 use base64::Engine;
 use ring::digest::{Context, SHA256};
 use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState, SftpPool};
@@ -518,7 +519,9 @@ async fn upload_single_sftp(
     let mut local_file = tokio::fs::File::open(local_path)
         .await
         .map_err(|e| format!("打开本地文件失败: {e}"))?;
-    let total = local_file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let source = local_file.metadata().await.ok();
+    let total = source.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = source.and_then(|m| m.modified().ok());
 
     // Default breakpoint resume: resume when 0 < remote_size < total
     let remote_size = sftp
@@ -590,7 +593,7 @@ async fn upload_single_sftp(
         );
     }
 
-    let _ = tokio::time::timeout(Duration::from_secs(10), remote_file.shutdown()).await;
+    mtime::finish_sftp(sftp, remote_file, remote_path, modified).await?;
     let _ = app.emit(
         "sftp:progress",
         TransferProgress {
@@ -617,12 +620,9 @@ async fn download_single_sftp(
 ) -> Result<(), String> {
     let local_path = sanitize_local_target(local_path);
     let local_path = local_path.as_path();
-    let total = sftp
-        .metadata(remote_path)
-        .await
-        .ok()
-        .and_then(|m| m.size)
-        .unwrap_or(0);
+    let source = sftp.metadata(remote_path).await.ok();
+    let total = source.as_ref().and_then(|m| m.size).unwrap_or(0);
+    let modified = source.and_then(|m| m.modified().ok());
 
     let local_size = tokio::fs::metadata(local_path)
         .await
@@ -695,7 +695,7 @@ async fn download_single_sftp(
         );
     }
 
-    let _ = local_file.flush().await;
+    mtime::finish_local(local_file, modified).await?;
     let _ = app.emit(
         "sftp:progress",
         TransferProgress {
@@ -999,6 +999,7 @@ pub async fn open_in_notepad(
                             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
                             let mut stream = conn.lock().map_err(|_| "锁异常".to_string())?;
                             stream.put_file(&rp, &mut f).map_err(|e| e.to_string())?;
+                            mtime::set_ftp(&mut stream, &rp, cur_mtime);
                             Ok(len)
                         })
                         .await
@@ -1016,8 +1017,8 @@ pub async fn open_in_notepad(
                                     match sftp.create(&file_path).await {
                                         Ok(mut rf) => match rf.write_all(&bytes).await {
                                             Ok(_) => {
-                                                let _ = rf.shutdown().await;
-                                                Ok(len)
+                                                mtime::finish_sftp(&sftp, rf, &file_path, cur_mtime)
+                                                    .await.map(|()| len)
                                             }
                                             Err(e) => Err(e.to_string()),
                                         },
@@ -1132,12 +1133,9 @@ async fn copy_single_sftp(
     src_path: &str,
     dst_path: &str,
 ) -> Result<(), String> {
-    let total = sftp
-        .metadata(src_path)
-        .await
-        .ok()
-        .and_then(|m| m.size)
-        .unwrap_or(0);
+    let source = sftp.metadata(src_path).await.ok();
+    let total = source.as_ref().and_then(|m| m.size).unwrap_or(0);
+    let modified = source.and_then(|m| m.modified().ok());
 
     let mut src_file = sftp
         .open(src_path)
@@ -1187,7 +1185,7 @@ async fn copy_single_sftp(
         );
     }
 
-    let _ = tokio::time::timeout(Duration::from_secs(10), dst_file.shutdown()).await;
+    mtime::finish_sftp(sftp, dst_file, dst_path, modified).await?;
     let _ = app.emit(
         "sftp:progress",
         TransferProgress {
@@ -1305,10 +1303,11 @@ async fn copy_single_local(
     src_path: &Path,
     dst_path: &Path,
 ) -> Result<(), String> {
-    let total = tokio::fs::metadata(src_path)
+    let source = tokio::fs::metadata(src_path)
         .await
-        .map_err(|e| format!("读取本地源文件信息失败: {e}"))?
-        .len();
+        .map_err(|e| format!("读取本地源文件信息失败: {e}"))?;
+    let total = source.len();
+    let modified = source.modified().ok();
 
     let mut src_file = tokio::fs::File::open(src_path)
         .await
@@ -1355,7 +1354,7 @@ async fn copy_single_local(
         );
     }
 
-    let _ = dst_file.flush().await;
+    mtime::finish_local(dst_file, modified).await?;
     let _ = app.emit(
         "sftp:progress",
         TransferProgress {

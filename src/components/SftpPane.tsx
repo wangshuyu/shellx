@@ -22,6 +22,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { alignFileRows, sortEntries, type SortKey, type SortDir, type SortState } from "../fileRows";
 import { api } from "../api";
 import { FileDiffDialog, type DiffSource } from "./FileDiffDialog";
 import { compareDirectories, ComparisonCache, type Comparison, type Difference } from "../compareDirectories";
@@ -49,12 +50,10 @@ const differenceLabels: Record<Difference, string> = {
   incomplete: "未完整对比",
 };
 
-type SortKey = "name" | "size" | "modified";
-type SortDir = "asc" | "desc";
-
-interface SortState {
-  key: SortKey;
-  dir: SortDir;
+interface SyncParent {
+  left: string;
+  right: string;
+  child: [FileEntry, FileEntry];
 }
 
 interface ContextMenuState {
@@ -160,20 +159,6 @@ function getBaseName(p: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
-function sortEntries(entries: FileEntry[], sort: SortState): FileEntry[] {
-  const mult = sort.dir === "asc" ? 1 : -1;
-  return [...entries].sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    if (sort.key === "name") {
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) * mult;
-    }
-    if (sort.key === "size") {
-      return (a.size - b.size) * mult;
-    }
-    return (a.modified - b.modified) * mult;
-  });
-}
-
 function toggleSort(prev: SortState, key: SortKey): SortState {
   if (prev.key === key) {
     return { key, dir: prev.dir === "asc" ? "desc" : "asc" };
@@ -251,7 +236,7 @@ export function SftpPane({
   } | null>(null);
   const deleteCancelRef = useRef(false);
   // Each successful descent records both paths, even when their roots have different names.
-  const [syncParents, setSyncParents] = useState<[string, string][] | null>(null);
+  const [syncParents, setSyncParents] = useState<SyncParent[] | null>(null);
   const syncBrowse = syncParents !== null;
   const [compare, setCompare] = useState(false);
   const [diffSources, setDiffSources] = useState<[DiffSource, DiffSource] | null>(null);
@@ -362,23 +347,58 @@ export function SftpPane({
     return !matchesExcludePattern(entry.name, globalExcludePatterns);
   }, [leftKind, rightKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
 
-  const visibleLocal = useMemo(
-    () => sortEntries(localEntries.filter((entry) => includeEntry(entry, "left")), localSort),
-    [localEntries, localSort, includeEntry],
-  );
-  const visibleRemote = useMemo(
-    () => sortEntries(remoteEntries.filter((entry) => includeEntry(entry, "right")), remoteSort),
-    [remoteEntries, remoteSort, includeEntry],
-  );
-
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const differences = compare ? comparison?.differences : null;
-  const sortedLocal = useMemo(() => onlyDifferences && differences
-    ? visibleLocal.filter((entry) => differences.has(entry.name)) : visibleLocal,
-    [visibleLocal, onlyDifferences, differences]);
-  const sortedRemote = useMemo(() => onlyDifferences && differences
-    ? visibleRemote.filter((entry) => differences.has(entry.name)) : visibleRemote,
-    [visibleRemote, onlyDifferences, differences]);
+  const [pairSort, setPairSort] = useState<{ side: "local" | "remote"; sort: SortState }>({
+    side: "local", sort: localSort,
+  });
+  const changeSort = (side: "local" | "remote", key: SortKey) => {
+    if (compare) {
+      setPairSort(prev => ({ side, sort: toggleSort(prev.sort, key) }));
+    } else {
+      const setSort = side === "local" ? setLocalSort : setRemoteSort;
+      setSort(prev => toggleSort(prev, key));
+    }
+  };
+  const leftSort = compare ? pairSort.sort : localSort;
+  const rightSort = compare ? pairSort.sort : remoteSort;
+
+  const rows = useMemo(() => {
+    const left = localEntries.filter(entry => includeEntry(entry, "left"));
+    const right = remoteEntries.filter(entry => includeEntry(entry, "right"));
+    if (!compare) {
+      return { left: sortEntries(left, localSort), right: sortEntries(right, remoteSort) };
+    }
+    return { pairs: alignFileRows(left, right, pairSort.sort, pairSort.side) };
+  }, [localEntries, remoteEntries, includeEntry, compare, localSort, remoteSort, pairSort]);
+
+  const { leftRows, rightRows, sortedLocal, sortedRemote } = useMemo(() => {
+    if (!rows.pairs) {
+      return { leftRows: rows.left, rightRows: rows.right, sortedLocal: rows.left, sortedRemote: rows.right };
+    }
+    const pairs = onlyDifferences && differences
+      ? rows.pairs.filter(pair => differences.has(pair.name)) : rows.pairs;
+    const leftRows = pairs.map(pair => pair.left);
+    const rightRows = pairs.map(pair => pair.right);
+    // Selection and transfers must only see real files in display order.
+    const exists = (entry: FileEntry | undefined): entry is FileEntry => !!entry;
+    return { leftRows, rightRows, sortedLocal: leftRows.filter(exists), sortedRemote: rightRows.filter(exists) };
+  }, [rows, differences, onlyDifferences]);
+
+  useEffect(() => {
+    const left = localWrapRef.current;
+    const right = remoteWrapRef.current;
+    if (!compare || !left || !right) return;
+    const syncRight = () => { right.scrollTop = left.scrollTop; };
+    const syncLeft = () => { left.scrollTop = right.scrollTop; };
+    syncRight();
+    left.addEventListener("scroll", syncRight);
+    right.addEventListener("scroll", syncLeft);
+    return () => {
+      left.removeEventListener("scroll", syncRight);
+      right.removeEventListener("scroll", syncLeft);
+    };
+  }, [compare]);
 
   // Close context menu on any outside click / Esc
   useEffect(() => {
@@ -433,6 +453,7 @@ export function SftpPane({
   const scanConcurrency = isFtp && (leftKind === "remote" || rightKind === "remote") ? 1 : transferConcurrency;
   const comparisonCache = useMemo(() => new ComparisonCache(),
     [tabId, isFtp, connectSeq, comparisonOffline, includeEntry]);
+  const currentDirectory = syncParents?.at(-1)?.child;
   useEffect(() => {
     if (!compare || loadingLocal || loadingRemote || comparisonOffline) {
       setComparison(null);
@@ -446,11 +467,11 @@ export function SftpPane({
         const kind = side === "left" ? leftKind : rightKind;
         return api.readComparisonFile(tabId, kind === "local" ? "local" : isFtp ? "ftp" : "sftp", entry.path, entry.size);
       },
-      controller.signal, setComparison, comparisonCache, scanConcurrency,
+      controller.signal, setComparison, comparisonCache, scanConcurrency, currentDirectory,
     );
     return () => controller.abort();
   }, [compare, localEntries, remoteEntries, includeEntry, listDirectory, leftKind, rightKind,
-    loadingLocal, loadingRemote, comparisonOffline, comparisonCache, scanConcurrency, tabId, isFtp]);
+    loadingLocal, loadingRemote, comparisonOffline, comparisonCache, scanConcurrency, tabId, isFtp, currentDirectory]);
 
   const applyLocal = useCallback((res: DirListing, silent = false) => {
     setLocalPath(res.path);
@@ -568,7 +589,7 @@ export function SftpPane({
 
   const refreshComparison = useCallback(() => {
     if (syncing.current) return;
-    comparisonCache.clear();
+    comparisonCache.invalidate(...[localPathRef.current, remotePathRef.current].filter(Boolean));
     if (localPathRef.current) void loadLocal(localPathRef.current);
     if (remotePathRef.current) void loadRemote(remotePathRef.current);
   }, [comparisonCache, loadLocal, loadRemote]);
@@ -880,7 +901,7 @@ export function SftpPane({
     return "双击传输到另一侧，右键更多操作";
   };
 
-  const navigatePair = async (left: string, right: string, parents: [string, string][]) => {
+  const navigatePair = async (left: string, right: string, parents: SyncParent[]) => {
     if (syncing.current || loadingLocal || loadingRemote) return;
     syncing.current = true;
     // Ignore pending background refreshes of the previous directories.
@@ -930,7 +951,7 @@ export function SftpPane({
 
   const navigateParent = (side: "local" | "remote") => {
     if (syncParents?.length) {
-      const [left, right] = syncParents[syncParents.length - 1];
+      const { left, right } = syncParents[syncParents.length - 1];
       return navigatePair(left, right, syncParents.slice(0, -1));
     }
     const [kind, path] = side === "local" ? [leftKind, localPath] : [rightKind, remotePath];
@@ -947,7 +968,10 @@ export function SftpPane({
     return navigatePair(
       side === "local" ? entry.path : match.path,
       side === "remote" ? entry.path : match.path,
-      [...syncParents, [localPath, remotePath]],
+      [...syncParents, {
+        left: localPath, right: remotePath,
+        child: side === "local" ? [entry, match] : [match, entry],
+      }],
     );
   };
 
@@ -1262,12 +1286,12 @@ export function SftpPane({
           <div className="sftp-comparison">
             <strong aria-live="polite">
               {comparisonOffline ? "等待连接" : !comparison ? "读取目录中…" :
-                `${comparison.running ? `扫描中（${scanConcurrency} 路）` : "扫描完成"} · ${comparison.scanned} 对子目录 · 已校验 ${comparison.checked} 对文件 · ${comparison.count} 项差异`}
+                `${comparison.running ? `扫描中（${scanConcurrency} 路）` : "对比完成"} · 本次扫描 ${comparison.listedNow} 对子目录 · 校验 ${comparison.checkedNow} 对文件 · ${comparison.count} 项差异`}
             </strong>
             {comparison && comparison.reused > 0 && <span>已复用 {comparison.reused} 项</span>}
             <button
               className="sync-pill"
-              title="清除本标签页的对比缓存，重新读取两侧目录和文件内容 (F5)"
+              title="重新对比当前两侧目录及其子目录，保留其他目录的缓存 (F5)"
               disabled={loadingLocal || loadingRemote || comparisonOffline}
               onClick={refreshComparison}
             >
@@ -1328,6 +1352,7 @@ export function SftpPane({
                 disabled={!compare && (!localPath || !remotePath || loadingLocal || loadingRemote)}
                 title="递归比较目录，同大小文件会读取内容并校验 SHA-256，忽略修改时间"
                 onClick={() => {
+                  if (!compare) setPairSort({ side: "local", sort: localSort });
                   setCompare(!compare);
                   setOnlyDifferences(false);
                 }}
@@ -1388,30 +1413,30 @@ export function SftpPane({
                 }}
                 onContextMenu={(e) => openContextMenu(e, "local", null)}
               >
-                <table className="sftp-table">
+                <table className={compare ? "sftp-table aligned" : "sftp-table"}>
                 <thead>
                   <tr>
-                    <th onClick={() => setLocalSort((s) => toggleSort(s, "name"))}>
+                    <th onClick={() => changeSort("local", "name")}>
                       <span className="th-inner">
-                        <SortIcon active={localSort.key === "name"} dir={localSort.dir} />
+                        <SortIcon active={leftSort.key === "name"} dir={leftSort.dir} />
                         名称
                       </span>
                     </th>
                     <th
                       style={{ width: 96 }}
-                      onClick={() => setLocalSort((s) => toggleSort(s, "size"))}
+                      onClick={() => changeSort("local", "size")}
                     >
                       <span className="th-inner">
-                        <SortIcon active={localSort.key === "size"} dir={localSort.dir} />
+                        <SortIcon active={leftSort.key === "size"} dir={leftSort.dir} />
                         大小
                       </span>
                     </th>
                     <th
                       style={{ width: 162 }}
-                      onClick={() => setLocalSort((s) => toggleSort(s, "modified"))}
+                      onClick={() => changeSort("local", "modified")}
                     >
                       <span className="th-inner">
-                        <SortIcon active={localSort.key === "modified"} dir={localSort.dir} />
+                        <SortIcon active={leftSort.key === "modified"} dir={leftSort.dir} />
                         修改时间
                       </span>
                     </th>
@@ -1435,7 +1460,8 @@ export function SftpPane({
                       <td className="sftp-time-col" />
                     </tr>
                   )}
-                  {sortedLocal.map((entry) => {
+                  {leftRows.map((entry, index) => {
+                    if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
                     const diff = differences?.get(entry.name);
                     const isManualHidden =
                       leftKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
@@ -1567,30 +1593,30 @@ export function SftpPane({
                 }}
                 onContextMenu={(e) => openContextMenu(e, "remote", null)}
               >
-                <table className="sftp-table">
+                <table className={compare ? "sftp-table aligned" : "sftp-table"}>
                 <thead>
                   <tr>
-                    <th onClick={() => setRemoteSort((s) => toggleSort(s, "name"))}>
+                    <th onClick={() => changeSort("remote", "name")}>
                       <span className="th-inner">
-                        <SortIcon active={remoteSort.key === "name"} dir={remoteSort.dir} />
+                        <SortIcon active={rightSort.key === "name"} dir={rightSort.dir} />
                         名称
                       </span>
                     </th>
                     <th
                       style={{ width: 96 }}
-                      onClick={() => setRemoteSort((s) => toggleSort(s, "size"))}
+                      onClick={() => changeSort("remote", "size")}
                     >
                       <span className="th-inner">
-                        <SortIcon active={remoteSort.key === "size"} dir={remoteSort.dir} />
+                        <SortIcon active={rightSort.key === "size"} dir={rightSort.dir} />
                         大小
                       </span>
                     </th>
                     <th
                       style={{ width: 162 }}
-                      onClick={() => setRemoteSort((s) => toggleSort(s, "modified"))}
+                      onClick={() => changeSort("remote", "modified")}
                     >
                       <span className="th-inner">
-                        <SortIcon active={remoteSort.key === "modified"} dir={remoteSort.dir} />
+                        <SortIcon active={rightSort.key === "modified"} dir={rightSort.dir} />
                         修改时间
                       </span>
                     </th>
@@ -1624,7 +1650,8 @@ export function SftpPane({
                       </td>
                     </tr>
                   ) : (
-                    sortedRemote.map((entry) => {
+                    rightRows.map((entry, index) => {
+                      if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
                       const diff = differences?.get(entry.name);
                       const isManualHidden =
                         rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
