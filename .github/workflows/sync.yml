@@ -1,0 +1,21 @@
+name: Sync from Gitee
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync Gitee to GitHub
+        run: |
+          git clone --bare https://gitee.com/wangshuyu/shellx.git mirror
+          cd mirror
+          git push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/wangshuyu/shellx.git" \
+            '+refs/heads/master:refs/heads/master' \
+            '+refs/tags/*:refs/tags/*'
