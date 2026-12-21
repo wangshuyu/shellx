@@ -230,7 +230,7 @@ async fn list_with_sftp(sftp: &SftpSession, path: &str) -> Result<DirListing, St
             .unwrap_or_else(|_| trimmed.to_string())
     };
 
-    let dir = tokio::time::timeout(Duration::from_secs(12), sftp.read_dir(&target_path))
+    let dir = tokio::time::timeout(Duration::from_secs(45), sftp.read_dir(&target_path))
         .await
         .map_err(|_| format!("读取远程目录超时 ({target_path}): timeout"))?
         .map_err(|e| format!("读取远程目录失败 ({target_path}): {e}"))?;

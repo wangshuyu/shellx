@@ -8,12 +8,14 @@ export interface SortState {
   dir: SortDir;
 }
 
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 export function sortEntries(entries: FileEntry[], sort: SortState): FileEntry[] {
   const mult = sort.dir === "asc" ? 1 : -1;
   return [...entries].sort((a, b) => {
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     if (sort.key === "name") {
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) * mult;
+      return nameCollator.compare(a.name, b.name) * mult;
     }
     if (sort.key === "size") {
       return (a.size - b.size) * mult;

@@ -11,7 +11,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
-import { DEFAULT_GROUP, folderLabel, type SessionDrop } from "../sessionFolders";
+import { compareGroups, DEFAULT_GROUP, folderLabel, type SessionDrop } from "../sessionFolders";
 import { NewSessionMenu } from "./SessionSubmenu";
 import type { GroupAction } from "./GroupManager";
 import { api } from "../api";
@@ -195,7 +195,7 @@ export function SessionSidebar({
       list.push(s);
       map.set(group, list);
     }
-    const entries = Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b));
+    const entries = Array.from(map.entries()).sort(([a], [b]) => compareGroups(a, b));
     // Append hidden destinations without shifting the row under the pointer.
     if (dragging && q) {
       for (const group of groups) {

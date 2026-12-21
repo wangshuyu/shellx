@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -30,7 +31,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { alignFileRows, type SortKey, type SortDir, type SortState } from "../fileRows";
+import { alignFileRows, sortEntries, type SortKey, type SortDir, type SortState } from "../fileRows";
 import { api } from "../api";
 import { FileDiffDialog, type DiffSource } from "./FileDiffDialog";
 import { compareDirectories, ComparisonCache, type Comparison, type Difference } from "../compareDirectories";
@@ -179,6 +180,9 @@ function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
   return dir === "asc" ? <ChevronUp size={13} /> : <ChevronDown size={13} />;
 }
 
+const SFTP_ROW_HEIGHT = 32;
+const SFTP_OVERSCAN = 12;
+
 export function SftpPane({
   tabId,
   session,
@@ -243,6 +247,7 @@ export function SftpPane({
   const [syncParents, setSyncParents] = useState<SyncParent[] | null>(null);
   const syncBrowse = syncParents !== null;
   const [compare, setCompare] = useState(false);
+  const [alignByName, setAlignByName] = useState(true);
   const [diffSources, setDiffSources] = useState<[DiffSource, DiffSource] | null>(null);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const syncing = useRef(false);
@@ -353,47 +358,112 @@ export function SftpPane({
 
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const differences = compare ? comparison?.differences : null;
-  const [pairSort, setPairSort] = useState<{ side: "local" | "remote"; sort: SortState }>({
-    side: "local",
-    sort: { key: "name", dir: "asc" },
-  });
+  const [leftSort, setLeftSort] = useState<SortState>({ key: "name", dir: "asc" });
+  const [rightSort, setRightSort] = useState<SortState>({ key: "name", dir: "asc" });
+  const [sortSide, setSortSide] = useState<"local" | "remote">("local");
   const changeSort = (side: "local" | "remote", key: SortKey) => {
-    setPairSort((prev) => ({ side, sort: toggleSort(prev.sort, key) }));
+    setSortSide(side);
+    if (alignByName) {
+      const next = toggleSort(side === "local" ? leftSort : rightSort, key);
+      setLeftSort(next);
+      setRightSort(next);
+    } else if (side === "local") {
+      setLeftSort((prev) => toggleSort(prev, key));
+    } else {
+      setRightSort((prev) => toggleSort(prev, key));
+    }
   };
-  const leftSort = pairSort.sort;
-  const rightSort = pairSort.sort;
-
-  const alignedPairs = useMemo(() => {
-    const left = localEntries.filter((entry) => includeEntry(entry, "left"));
-    const right = remoteEntries.filter((entry) => includeEntry(entry, "right"));
-    return alignFileRows(left, right, pairSort.sort, pairSort.side);
-  }, [localEntries, remoteEntries, includeEntry, pairSort]);
 
   const { leftRows, rightRows, sortedLocal, sortedRemote } = useMemo(() => {
-    const pairs = onlyDifferences && differences
-      ? alignedPairs.filter((pair) => differences.has(pair.name))
-      : alignedPairs;
-    const leftRows = pairs.map((pair) => pair.left);
-    const rightRows = pairs.map((pair) => pair.right);
-    // Selection and transfers must only see real files in display order.
+    const left = localEntries.filter((entry) => includeEntry(entry, "left"));
+    const right = remoteEntries.filter((entry) => includeEntry(entry, "right"));
     const exists = (entry: FileEntry | undefined): entry is FileEntry => !!entry;
-    return { leftRows, rightRows, sortedLocal: leftRows.filter(exists), sortedRemote: rightRows.filter(exists) };
-  }, [alignedPairs, differences, onlyDifferences]);
+
+    if (alignByName) {
+      const aligned = alignFileRows(left, right, sortSide === "local" ? leftSort : rightSort, sortSide);
+      const pairs = onlyDifferences && differences
+        ? aligned.filter((pair) => differences.has(pair.name))
+        : aligned;
+      const leftRows = pairs.map((pair) => pair.left);
+      const rightRows = pairs.map((pair) => pair.right);
+      // Selection and transfers must only see real files in display order.
+      return { leftRows, rightRows, sortedLocal: leftRows.filter(exists), sortedRemote: rightRows.filter(exists) };
+    }
+
+    const leftList = sortEntries(
+      onlyDifferences && differences ? left.filter((entry) => differences.has(entry.name)) : left,
+      leftSort,
+    );
+    const rightList = sortEntries(
+      onlyDifferences && differences ? right.filter((entry) => differences.has(entry.name)) : right,
+      rightSort,
+    );
+    return { leftRows: leftList, rightRows: rightList, sortedLocal: leftList, sortedRemote: rightList };
+  }, [localEntries, remoteEntries, includeEntry, alignByName, leftSort, rightSort, sortSide, differences, onlyDifferences]);
+
+  const leftTotal = leftRows.length;
+  const rightTotal = rightRows.length;
+  const [leftRange, setLeftRange] = useState({ start: 0, end: 80 });
+  const [rightRange, setRightRange] = useState({ start: 0, end: 80 });
 
   useEffect(() => {
     const left = localWrapRef.current;
     const right = remoteWrapRef.current;
     if (!left || !right) return;
-    const syncRight = () => { right.scrollTop = left.scrollTop; };
-    const syncLeft = () => { left.scrollTop = right.scrollTop; };
-    syncRight();
-    left.addEventListener("scroll", syncRight);
-    right.addEventListener("scroll", syncLeft);
-    return () => {
-      left.removeEventListener("scroll", syncRight);
-      right.removeEventListener("scroll", syncLeft);
+
+    const calc = (scrollTop: number, clientHeight: number, total: number) => {
+      const start = Math.max(0, Math.floor(scrollTop / SFTP_ROW_HEIGHT) - SFTP_OVERSCAN);
+      const visible = Math.ceil((clientHeight || 600) / SFTP_ROW_HEIGHT) + SFTP_OVERSCAN * 2;
+      return { start, end: Math.min(total, start + visible) };
     };
-  }, []);
+    const updateLeft = () => {
+      const next = calc(left.scrollTop, left.clientHeight, leftTotal);
+      setLeftRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+    };
+    const updateRight = () => {
+      const next = calc(right.scrollTop, right.clientHeight, rightTotal);
+      setRightRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+    };
+
+    const onLeftScroll = () => {
+      if (alignByName && right.scrollTop !== left.scrollTop) right.scrollTop = left.scrollTop;
+      updateLeft();
+      if (alignByName) updateRight();
+    };
+    const onRightScroll = () => {
+      if (alignByName && left.scrollTop !== right.scrollTop) left.scrollTop = right.scrollTop;
+      updateRight();
+      if (alignByName) updateLeft();
+    };
+
+    if (alignByName && right.scrollTop !== left.scrollTop) right.scrollTop = left.scrollTop;
+    updateLeft();
+    updateRight();
+    left.addEventListener("scroll", onLeftScroll, { passive: true });
+    right.addEventListener("scroll", onRightScroll, { passive: true });
+
+    const ro = new ResizeObserver(() => {
+      updateLeft();
+      updateRight();
+    });
+    ro.observe(left);
+    ro.observe(right);
+    return () => {
+      left.removeEventListener("scroll", onLeftScroll);
+      right.removeEventListener("scroll", onRightScroll);
+      ro.disconnect();
+    };
+  }, [alignByName, leftTotal, rightTotal]);
+
+  const leftStart = Math.min(leftRange.start, leftTotal);
+  const leftEnd = Math.min(leftRange.end, leftTotal);
+  const leftTopSpacer = leftStart * SFTP_ROW_HEIGHT;
+  const leftBottomSpacer = Math.max(0, leftTotal - leftEnd) * SFTP_ROW_HEIGHT;
+
+  const rightStart = Math.min(rightRange.start, rightTotal);
+  const rightEnd = Math.min(rightRange.end, rightTotal);
+  const rightTopSpacer = rightStart * SFTP_ROW_HEIGHT;
+  const rightBottomSpacer = Math.max(0, rightTotal - rightEnd) * SFTP_ROW_HEIGHT;
 
   // Close context menu on any outside click / Esc
   useEffect(() => {
@@ -1279,50 +1349,158 @@ export function SftpPane({
   return (
     <div className="pane-slot" style={{ display: visible ? "flex" : "none" }}>
       <div className="sftp-root">
-        {compare && (
-          <div className="sftp-comparison">
-            <strong aria-live="polite">
-              {comparisonOffline ? "等待连接" : !comparison ? "读取目录中…" :
-                `${comparison.running ? `扫描中（${scanConcurrency} 路）` : "对比完成"} · 本次扫描 ${comparison.listedNow} 对子目录 · 校验 ${comparison.checkedNow} 对文件 · ${comparison.count} 项差异`}
-            </strong>
-            {comparison && comparison.reused > 0 && <span>已复用 {comparison.reused} 项</span>}
+        <div
+          className="sftp-headers"
+          style={{ gridTemplateColumns: `minmax(0, ${splitRatio}%) 5px minmax(0, 1fr)` }}
+        >
+          <div className="sftp-pane-header">
             <button
-              className="sync-pill"
-              title="重新对比当前两侧目录及其子目录，保留其他目录的缓存 (F5)"
-              disabled={loadingLocal || loadingRemote || comparisonOffline}
-              onClick={refreshComparison}
+              className={`sftp-pane-label clickable ${leftKind === "remote" ? "remote" : ""}`}
+              onClick={() => togglePaneKind("local")}
+              title="点击切换本地 / 远程（支持 本地-远程 / 远程-远程 / 远程-本地 / 本地-本地）"
             >
-              <RefreshCw size={13} />
-              刷新对比 (F5)
+              {leftKind === "local" ? "本地" : isFtp ? "FTP" : "远程"} ⇄
             </button>
-            <label>
-              <input
-                type="checkbox"
-                checked={onlyDifferences}
-                onChange={(e) => setOnlyDifferences(e.target.checked)}
-              />
-              只看差异
-            </label>
-            {comparison && comparison.errors.size > 0 && (
-              <span className="sftp-diff type" title={Array.from(comparison.errors.values()).join("\n")}>
-                {comparison.errors.size} 项未完整对比
-              </span>
-            )}
-            {(["local", "remote"] as const).map((side) => (
-              <button
-                key={side}
-                className="sync-pill"
-                disabled={!!activity || !comparison || comparison.running || comparison.errors.size > 0}
-                onClick={() =>
-                  transferBetween(side, side === "local" ? localEntries : remoteEntries, undefined, true)
+            <input
+              className="sftp-path-input"
+              value={localInput}
+              onChange={(e) => setLocalInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void navigateSingle("local", localInput, "手动跳转将离开当前同步路径");
+              }}
+            />
+            <button className="icon-btn" title="刷新" onClick={() => loadLocal(localPath)}>
+              <RefreshCw size={14} />
+            </button>
+          </div>
+          <div
+            className={`sftp-splitter ${resizingSplit ? "active" : ""}`}
+            onMouseDown={handleSplitterMouseDown}
+            onDoubleClick={resetSplitRatio}
+            title="拖动调整左右面板宽度，双击恢复 50/50"
+          />
+          <div className="sftp-pane-header">
+            <button
+              className={`sftp-pane-label clickable ${rightKind === "remote" ? "remote" : ""}`}
+              onClick={() => togglePaneKind("remote")}
+              title="点击切换本地 / 远程（支持 本地-远程 / 远程-远程 / 远程-本地 / 本地-本地）"
+            >
+              {rightKind === "local" ? "本地" : isFtp ? "FTP" : "远程"} ⇄
+            </button>
+            <input
+              className="sftp-path-input"
+              value={remoteInput}
+              onChange={(e) => setRemoteInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void navigateSingle("remote", remoteInput, "手动跳转将离开当前同步路径");
+              }}
+            />
+            <button className="icon-btn" title="刷新" onClick={() => loadRemote(remotePath)}>
+              <RefreshCw size={14} />
+            </button>
+          </div>
+        </div>
+        <div className="sftp-comparison">
+          <button
+            type="button"
+            className={`sync-pill ${syncBrowse ? "active" : ""}`}
+            aria-pressed={syncBrowse}
+            disabled={!localPath || !remotePath || loadingLocal || loadingRemote}
+            title="以当前两侧目录为起点，同步进入同名子目录或返回上级。越过起点前会询问是否退出同步。"
+            onClick={() => {
+              setFollow(false);
+              setSyncParents(syncBrowse ? null : []);
+            }}
+          >
+            <Link2 size={13} />
+            同步浏览
+          </button>
+          <button
+            type="button"
+            className={`sync-pill ${alignByName ? "active" : ""}`}
+            aria-pressed={alignByName}
+            title={
+              alignByName
+                ? "当前已按文件名称对齐左右列表并同步滚动，点击关闭"
+                : "开启后将按文件名称对齐左右列表并同步滚动"
+            }
+            onClick={() => setAlignByName((v) => !v)}
+          >
+            <ArrowLeftRight size={13} />
+            左右文件名称对齐
+          </button>
+          <button
+            type="button"
+            className={`sync-pill ${showHidden ? "active" : ""}`}
+            title={showHidden ? "当前已显示隐藏文件（.开头），点击隐藏" : "当前已隐藏 .开头文件，点击显示"}
+            onClick={toggleShowHidden}
+          >
+            {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+            显示隐藏文件
+          </button>
+          {(hiddenEntriesList.length > 0 || globalExcludePatterns.length > 0) && (
+            <button
+              type="button"
+              className={`sync-pill ${showManualHidden ? "active" : ""}`}
+              title={
+                showManualHidden
+                  ? "当前已显示排除文件，点击重新隐藏"
+                  : "点击在列表中显示排除文件并打标签"
+              }
+              onClick={() => setShowManualHidden((v) => !v)}
+            >
+              {showManualHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+              {hiddenEntriesList.length > 0
+                ? `排除文件 (${hiddenEntriesList.length})`
+                : "全局排除"}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`sync-pill ${compare ? "active" : ""}`}
+            aria-pressed={compare}
+            disabled={!compare && (!localPath || !remotePath || loadingLocal || loadingRemote)}
+            title="递归比较目录，同大小文件会读取内容并校验 SHA-256，忽略修改时间"
+            onClick={() => {
+              setCompare(!compare);
+              setOnlyDifferences(false);
+            }}
+          >
+            <Columns2 size={13} />
+            差异对比
+          </button>
+          {compare && (
+            <>
+              <span className="toolbar-sep" />
+              <strong
+                aria-live="polite"
+                title={
+                  comparison
+                    ? `扫描 ${comparison.listedNow} 对子目录 · 校验 ${comparison.checkedNow} 对文件`
+                    : undefined
                 }
               >
-                {side === "local" ? "同步到右侧 →" : "← 同步到左侧"}
-              </button>
-            ))}
-            <span>预览后同步 · 不删除目标文件</span>
-          </div>
-        )}
+                {comparisonOffline
+                  ? "等待连接"
+                  : !comparison
+                    ? "对比中…"
+                    : comparison.running
+                      ? `对比中… ${comparison.count > 0 ? `(${comparison.count} 项差异)` : ""}`
+                      : comparison.count > 0
+                        ? `${comparison.count} 项差异`
+                        : "无差异"}
+              </strong>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={onlyDifferences}
+                  onChange={(e) => setOnlyDifferences(e.target.checked)}
+                />
+                只显示差异
+              </label>
+            </>
+          )}
+        </div>
         <div
           ref={panesRef}
           className="sftp-panes"
@@ -1330,62 +1508,6 @@ export function SftpPane({
         >
           {/* Left Pane */}
           <section className="sftp-pane">
-            <div className="sftp-pane-header">
-              <button
-                className={`sftp-pane-label clickable ${leftKind === "remote" ? "remote" : ""}`}
-                onClick={() => togglePaneKind("local")}
-                title="点击切换本地 / 远程（支持 本地-远程 / 远程-远程 / 远程-本地 / 本地-本地）"
-              >
-                {leftKind === "local" ? "本地" : isFtp ? "FTP" : "远程"} ⇄
-              </button>
-              <input
-                className="sftp-path-input"
-                value={localInput}
-                onChange={(e) => setLocalInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void navigateSingle("local", localInput, "手动跳转将离开当前同步路径");
-                }}
-              />
-              <button
-                className={`sync-pill ${syncBrowse ? "active" : ""}`}
-                disabled={!localPath || !remotePath || loadingLocal || loadingRemote}
-                title="以当前两侧目录为起点，同步进入同名子目录或返回上级。越过起点前会询问是否退出同步。"
-                onClick={() => {setFollow(false);setSyncParents(syncBrowse ? null : [])}}
-              >
-                <Link2 size={13} />
-                同步浏览
-              </button>
-              <button
-                className={`sync-pill ${compare ? "active" : ""}`}
-                aria-pressed={compare}
-                disabled={!compare && (!localPath || !remotePath || loadingLocal || loadingRemote)}
-                title="递归比较目录，同大小文件会读取内容并校验 SHA-256，忽略修改时间"
-                onClick={() => {
-                  setCompare(!compare);
-                  setOnlyDifferences(false);
-                }}
-              >
-                <Columns2 size={13} />
-                差异对比
-              </button>
-              {(hiddenEntriesList.length > 0 || globalExcludePatterns.length > 0) && (
-                <button
-                  className={`sync-pill ${showManualHidden ? "active" : ""}`}
-                  title={
-                    showManualHidden
-                      ? "当前已显示排除文件，点击重新隐藏"
-                      : "点击在列表中显示排除文件并打标签"
-                  }
-                  onClick={() => setShowManualHidden((v) => !v)}
-                >
-                  {showManualHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                  {hiddenEntriesList.length > 0
-                    ? `排除文件 (${hiddenEntriesList.length})`
-                    : "全局排除"}
-                </button>
-              )}
-            </div>
-
             <div className="sftp-table-shell">
               {localError && (
                 <div className="sftp-error" role="alert">
@@ -1468,7 +1590,13 @@ export function SftpPane({
                       <td className="sftp-time-col" />
                     </tr>
                   )}
-                  {leftRows.map((entry, index) => {
+                  {leftTopSpacer > 0 && (
+                    <tr className="sftp-spacer" aria-hidden="true">
+                      <td colSpan={3} style={{ height: leftTopSpacer }} />
+                    </tr>
+                  )}
+                  {leftRows.slice(leftStart, leftEnd).map((entry, offset) => {
+                    const index = leftStart + offset;
                     if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
                     const diff = differences?.get(entry.name);
                     const isManualHidden =
@@ -1515,6 +1643,11 @@ export function SftpPane({
                     </tr>
                     );
                   })}
+                  {leftBottomSpacer > 0 && (
+                    <tr className="sftp-spacer" aria-hidden="true">
+                      <td colSpan={3} style={{ height: leftBottomSpacer }} />
+                    </tr>
+                  )}
                 </tbody>
               </table>
               </div>
@@ -1530,38 +1663,6 @@ export function SftpPane({
 
           {/* Right Pane */}
           <section className="sftp-pane">
-            <div className="sftp-pane-header">
-              <button
-                className={`sftp-pane-label clickable ${rightKind === "remote" ? "remote" : ""}`}
-                onClick={() => togglePaneKind("remote")}
-                title="点击切换本地 / 远程（支持 本地-远程 / 远程-远程 / 远程-本地 / 本地-本地）"
-              >
-                {rightKind === "local" ? "本地" : isFtp ? "FTP" : "远程"} ⇄
-              </button>
-              <input
-                className="sftp-path-input"
-                value={remoteInput}
-                onChange={(e) => setRemoteInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void navigateSingle("remote", remoteInput, "手动跳转将离开当前同步路径");
-                }}
-              />
-              <button className="icon-btn" title="刷新" onClick={() => loadRemote(remotePath)}>
-                <RefreshCw size={14} />
-              </button>
-              <button className="icon-btn" title="新建文件夹" onClick={() => handleMkdir("remote")}>
-                <FolderPlus size={14} />
-              </button>
-              <button
-                className={`sync-pill ${showHidden ? "active" : ""}`}
-                title={showHidden ? "当前显示隐藏文件（.开头），点击隐藏" : "当前已隐藏 .开头文件，点击显示"}
-                onClick={toggleShowHidden}
-              >
-                {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                隐藏文件
-              </button>
-            </div>
-
             <div className="sftp-table-shell">
               {remoteError && (
                 <div className="sftp-error" role="alert">
@@ -1658,53 +1759,66 @@ export function SftpPane({
                       </td>
                     </tr>
                   ) : (
-                    rightRows.map((entry, index) => {
-                      if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
-                      const diff = differences?.get(entry.name);
-                      const isManualHidden =
-                        rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
-                      const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
-                      const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
-                      return (
-                      <tr
-                        key={entry.path}
-                        data-entry-path={entry.path}
-                        className={[
-                          remoteSelected.has(entry.path) ? "selected" : "",
-                          isHidden ? "hidden-entry" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                        onClick={(e) => handleRowClick(e, "remote", entry)}
-                        onDoubleClick={() => openEntry("remote", entry)}
-                        onContextMenu={(e) => openContextMenu(e, "remote", entry)}
-                        title={entryTitle(entry)}
-                      >
-                        <td>
-                          <div className="sftp-name-cell">
-                            {entry.isDir ? (
-                              <Folder
-                                size={15}
-                                fill="var(--folder-gold)"
-                                color="var(--folder-gold)"
-                                style={{ flexShrink: 0 }}
-                              />
-                            ) : (
-                              <File size={15} color="#8a8a8a" style={{ flexShrink: 0 }} />
-                            )}
-                            <span className="sftp-name-text">{entry.name}</span>
-                            {diff && <span className={`sftp-diff ${diff}`} title={comparison?.errors.get(entry.name)}>{differenceLabels[diff]}</span>}
-                            {isManualHidden && <span className="hidden-tag">已排除</span>}
-                            {!isManualHidden && isRuleHidden && (
-                              <span className="hidden-tag">全局排除</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="sftp-size-col">{formatSize(entry.size, entry.isDir)}</td>
-                        <td className="sftp-time-col">{formatTime(entry.modified)}</td>
-                      </tr>
-                      );
-                    })
+                    <>
+                      {rightTopSpacer > 0 && (
+                        <tr className="sftp-spacer" aria-hidden="true">
+                          <td colSpan={3} style={{ height: rightTopSpacer }} />
+                        </tr>
+                      )}
+                      {rightRows.slice(rightStart, rightEnd).map((entry, offset) => {
+                        const index = rightStart + offset;
+                        if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
+                        const diff = differences?.get(entry.name);
+                        const isManualHidden =
+                          rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
+                        const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
+                        const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
+                        return (
+                        <tr
+                          key={entry.path}
+                          data-entry-path={entry.path}
+                          className={[
+                            remoteSelected.has(entry.path) ? "selected" : "",
+                            isHidden ? "hidden-entry" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          onClick={(e) => handleRowClick(e, "remote", entry)}
+                          onDoubleClick={() => openEntry("remote", entry)}
+                          onContextMenu={(e) => openContextMenu(e, "remote", entry)}
+                          title={entryTitle(entry)}
+                        >
+                          <td>
+                            <div className="sftp-name-cell">
+                              {entry.isDir ? (
+                                <Folder
+                                  size={15}
+                                  fill="var(--folder-gold)"
+                                  color="var(--folder-gold)"
+                                  style={{ flexShrink: 0 }}
+                                />
+                              ) : (
+                                <File size={15} color="#8a8a8a" style={{ flexShrink: 0 }} />
+                              )}
+                              <span className="sftp-name-text">{entry.name}</span>
+                              {diff && <span className={`sftp-diff ${diff}`} title={comparison?.errors.get(entry.name)}>{differenceLabels[diff]}</span>}
+                              {isManualHidden && <span className="hidden-tag">已排除</span>}
+                              {!isManualHidden && isRuleHidden && (
+                                <span className="hidden-tag">全局排除</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="sftp-size-col">{formatSize(entry.size, entry.isDir)}</td>
+                          <td className="sftp-time-col">{formatTime(entry.modified)}</td>
+                        </tr>
+                        );
+                      })}
+                      {rightBottomSpacer > 0 && (
+                        <tr className="sftp-spacer" aria-hidden="true">
+                          <td colSpan={3} style={{ height: rightBottomSpacer }} />
+                        </tr>
+                      )}
+                    </>
                   )}
                 </tbody>
               </table>

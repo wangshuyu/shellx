@@ -114,15 +114,20 @@ select:focus {
 }
 
 .top-toolbar {
-  height: 38px;
-  padding: 0 10px;
-  background: #1a1a1a;
+  height: 35px;
+  padding: 0 0 0 12px;
+  background: #181818;
   border-bottom: 1px solid var(--border);
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  gap: 12px;
   flex-shrink: 0;
+  user-select: none;
+}
+
+.titlebar-drag-spacer {
+  flex: 1;
+  min-width: 16px;
 }
 
 .toolbar-group {
@@ -759,6 +764,18 @@ select:focus {
   background: var(--bg-root);
 }
 
+.sftp-headers {
+  display: grid;
+  grid-template-columns: minmax(0, 50%) 5px minmax(0, 1fr);
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sftp-headers .sftp-pane-header {
+  border-bottom: none;
+}
+
 .sftp-panes {
   flex: 1;
   min-height: 0;
@@ -863,7 +880,7 @@ select:focus {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 18px;
+  gap: 6px 10px;
   padding: 6px 12px;
   color: var(--text-secondary);
   background: var(--bg-sidebar);
@@ -1042,7 +1059,13 @@ select:focus {
   pointer-events: none;
 }
 
-.sftp-table tbody tr:hover td {
+.sftp-table.aligned tr.sftp-spacer td {
+  height: auto;
+  padding: 0;
+  border: 0;
+}
+
+.sftp-table tbody tr:not(.sftp-spacer):hover td {
   background: #1f1f1f;
 }
 
@@ -2330,17 +2353,18 @@ select:focus {
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .layout-controls {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding-right: 4px;
 }
 
 .layout-icon-btn {
-  width: 28px;
+  width: 26px;
   height: 26px;
   border-radius: 5px;
   display: inline-flex;
@@ -2356,7 +2380,7 @@ select:focus {
 }
 
 .layout-icon-btn.active {
-  color: #d4d4d4;
+  color: #cccccc;
 }
 
 .layout-icon-btn.active:hover:not(:disabled) {
@@ -2367,6 +2391,33 @@ select:focus {
 .layout-icon-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.window-controls {
+  display: inline-flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.window-ctrl-btn {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.window-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.window-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
 }
 
 /* Workspace split layout & bottom log panel */

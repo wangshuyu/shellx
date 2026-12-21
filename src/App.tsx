@@ -1,6 +1,7 @@
-import { DEFAULT_GROUP, type SessionDrop } from "./sessionFolders";
+import { compareGroups, DEFAULT_GROUP, type SessionDrop } from "./sessionFolders";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   Columns2,
@@ -158,6 +159,18 @@ function createSessionTab(session: SessionConfig): OpenTab {
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
   const [groupAction, setGroupAction] = useState<GroupManagerAction | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
+
+  useEffect(() => {
+    const win = getCurrentWindow();
+    let unlisten: (() => void) | undefined;
+    const sync = () => {
+      win.isMaximized().then(setWindowMaximized).catch(() => {});
+    };
+    sync();
+    win.onResized(sync).then((fn) => { unlisten = fn; }).catch(() => {});
+    return () => { unlisten?.(); };
+  }, []);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -422,7 +435,7 @@ export default function App() {
     sessions.forEach((s) => {
       if (s.group.trim()) set.add(s.group.trim());
     });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
+    return Array.from(set).sort(compareGroups);
   }, [sessions, customGroups]);
 
   const markBackupDirty = useCallback(() => {
@@ -827,10 +840,10 @@ export default function App() {
 
   return (
     <div className="app-frame">
-      <header className="top-toolbar">
-        <div className="toolbar-group toolbar-brand">
+      <header className="top-toolbar" data-tauri-drag-region>
+        <div className="toolbar-group toolbar-brand" data-tauri-drag-region>
           <TerminalIcon size={14} className="toolbar-brand-icon" />
-          <span className="toolbar-brand-name">ShellX</span>
+          <span className="toolbar-brand-name" data-tauri-drag-region>ShellX — SSH &amp; SFTP</span>
           {availableUpdate && (
             <button
               className="update-badge-btn"
@@ -842,13 +855,9 @@ export default function App() {
           )}
         </div>
 
+        <div className="titlebar-drag-spacer" data-tauri-drag-region />
+
         <div className="toolbar-right">
-          <div className="toolbar-hint">
-            <span>Alt+O 会话管理</span>
-            <span>·</span>
-            <span>Alt+1/2/3 切换视图</span>
-          </div>
-          <span className="toolbar-sep" />
           <LayoutControls
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -858,6 +867,47 @@ export default function App() {
             bottomPanelOpen={bottomPanelOpen}
             onToggleBottomPanel={() => setBottomPanelOpen((v) => !v)}
           />
+          <div className="window-controls">
+            <button
+              type="button"
+              className="window-ctrl-btn"
+              onClick={() => void getCurrentWindow().minimize()}
+              title="最小化"
+              aria-label="最小化"
+            >
+              <svg viewBox="0 0 10 10" width="10" height="10" fill="currentColor" aria-hidden="true">
+                <rect x="0" y="5" width="10" height="1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="window-ctrl-btn"
+              onClick={() => void getCurrentWindow().toggleMaximize()}
+              title={windowMaximized ? "还原" : "最大化"}
+              aria-label={windowMaximized ? "还原" : "最大化"}
+            >
+              {windowMaximized ? (
+                <svg viewBox="0 0 10 10" width="10" height="10" fill="currentColor" aria-hidden="true">
+                  <path d="M2 0h8v8H8v2H0V2h2V0zm1 1v1h5v5h1V1H3zM1 3v6h6V3H1z" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 10 10" width="10" height="10" fill="currentColor" aria-hidden="true">
+                  <path d="M0 0h10v10H0V0zm1 1v8h8V1H1z" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className="window-ctrl-btn window-ctrl-close"
+              onClick={() => void getCurrentWindow().close()}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden="true">
+                <path d="M1 1l8 8M9 1l-8 8" />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
