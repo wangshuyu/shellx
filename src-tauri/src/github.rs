@@ -14,11 +14,61 @@ const BACKUP_FILE_NAME: &str = "shellx-backup.json";
 const LEGACY_BACKUP_FILE_NAME: &str = "xdeck-backup.json";
 const BACKUP_DESCRIPTION: &str = "ShellX Cloud Backup";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const CLIENT_ID: &str = "Ov23liZFOcFoIHnwgq6t";
+const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+const AUTH_REQUIRED: &str = "GITHUB_AUTH_REQUIRED: GitHub 登录已失效，请重新登录";
+// A refresh rotates both tokens. Serialize cloud operations through their last metadata write.
+static AUTH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthTokens {
+    #[cfg_attr(windows, serde(with = "protected_token"))]
+    access_token: String,
+    #[cfg_attr(windows, serde(with = "protected_token"))]
+    refresh_token: String,
+    expires_at: u64,
+    refresh_expires_at: u64,
+    #[serde(default)]
+    last_renewal_at: u64,
+}
+
+impl OAuthTokens {
+    fn renewal_due(&self, now: u64) -> bool {
+        now.saturating_sub(self.last_renewal_at) > 6 * 3600
+    }
+
+    fn parse(json: &serde_json::Value, now: u64) -> Result<Self, String> {
+        let invalid = "GitHub 未返回完整的自动续期凭据，请重新登录";
+        let token = |field: &str| {
+            json[field]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .ok_or(invalid)
+        };
+        let expiry = |field: &str| {
+            json[field]
+                .as_u64()
+                .filter(|v| *v > 0)
+                .and_then(|v| now.checked_add(v))
+                .ok_or(invalid)
+        };
+        Ok(Self {
+            access_token: token("access_token")?,
+            refresh_token: token("refresh_token")?,
+            expires_at: expiry("expires_in")?,
+            refresh_expires_at: expiry("refresh_token_expires_in")?,
+            last_renewal_at: now,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredGitHubAuth {
-    #[cfg_attr(windows, serde(with = "protected_token"))]
-    token: String,
+    // Legacy files have no token pair. Keep their backup metadata for reauthorization.
+    tokens: Option<OAuthTokens>,
     login: String,
     name: Option<String>,
     avatar_url: String,
@@ -30,7 +80,6 @@ struct StoredGitHubAuth {
 #[serde(rename_all = "camelCase")]
 pub struct GitHubStatus {
     pub logged_in: bool,
-    pub device_token: bool,
     pub login: Option<String>,
     pub name: Option<String>,
     pub avatar_url: Option<String>,
@@ -42,7 +91,6 @@ impl GitHubStatus {
     fn logged_out() -> Self {
         Self {
             logged_in: false,
-            device_token: false,
             login: None,
             name: None,
             avatar_url: None,
@@ -52,9 +100,11 @@ impl GitHubStatus {
     }
 
     fn from_stored(auth: &StoredGitHubAuth) -> Self {
+        if auth.credentials().is_err() {
+            return Self::logged_out();
+        }
         Self {
             logged_in: true,
-            device_token: auth.token.starts_with("github_pat_"),
             login: Some(auth.login.clone()),
             name: auth.name.clone(),
             avatar_url: Some(auth.avatar_url.clone()),
@@ -169,6 +219,10 @@ mod protected_token {
 }
 
 fn auth_file_path() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Ok(path) = tests::MOCK.try_with(|mock| mock.path.clone()) {
+        return Ok(path);
+    }
     Ok(app_config_dir()?.join("github_auth.json"))
 }
 
@@ -182,7 +236,10 @@ fn save_auth(auth: &StoredGitHubAuth) -> Result<(), String> {
     let path = auth_file_path()?;
     let text =
         serde_json::to_string_pretty(auth).map_err(|e| format!("序列化 GitHub 凭据失败: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("保存 GitHub 凭据失败: {e}"))
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text)
+        .and_then(|_| fs::rename(&temp, &path))
+        .map_err(|e| format!("保存 GitHub 凭据失败: {e}"))
 }
 
 fn now_unix_sec() -> u64 {
@@ -218,6 +275,10 @@ async fn curl_json(
     token: Option<&str>,
     body: Option<&str>,
 ) -> Result<(u16, serde_json::Value), String> {
+    #[cfg(test)]
+    if let Ok(response) = tests::MOCK.try_with(|mock| mock.request(method, url, token, body)) {
+        return response;
+    }
     let mut cmd = tokio::process::Command::new("curl.exe");
     #[cfg(target_os = "windows")]
     {
@@ -277,28 +338,95 @@ async fn curl_json(
     let raw = String::from_utf8_lossy(&output.stdout);
     let (body_part, code_part) = raw.rsplit_once('\n').unwrap_or((raw.as_ref(), "0"));
     let status_code = code_part.trim().parse::<u16>().unwrap_or(0);
-    if status_code == 401 && token.is_some() && url.starts_with("https://api.github.com/gists") {
-        crate::logger::log_error("GITHUB", "GitHub 认证失败 (401)，需要重新登录");
-        return Err("GITHUB_AUTH_REQUIRED: GitHub 授权已失效 (401)，请重新登录".into());
-    }
     let json = serde_json::from_str(body_part.trim())
         .unwrap_or_else(|_| serde_json::json!({ "message": body_part.trim() }));
 
     Ok((status_code, json))
 }
 
-#[tauri::command]
-pub async fn github_login_device_token(token: String) -> Result<GitHubStatus, String> {
-    let token = token.trim();
-    if !token.starts_with("github_pat_") {
-        return Err("请粘贴 GitHub 细粒度个人访问令牌（github_pat_ 开头）".into());
+impl StoredGitHubAuth {
+    fn credentials(&self) -> Result<&OAuthTokens, String> {
+        self.tokens
+            .as_ref()
+            .filter(|t| t.refresh_expires_at > now_unix_sec())
+            .ok_or_else(|| AUTH_REQUIRED.into())
     }
-    fetch_and_save_user(token.to_owned()).await
+
+    fn invalidate(&mut self) -> String {
+        self.tokens = None;
+        if let Err(err) = save_auth(self) {
+            crate::logger::log_error("GITHUB", &err);
+        }
+        AUTH_REQUIRED.into()
+    }
+
+    async fn refresh(&mut self) -> Result<(), String> {
+        let body = serde_json::json!({
+            "client_id": CLIENT_ID,
+            "grant_type": "refresh_token",
+            "refresh_token": self.credentials()?.refresh_token,
+        })
+        .to_string();
+        let (status, json) = curl_json("POST", TOKEN_URL, None, Some(&body)).await?;
+        match json["error"].as_str() {
+            Some("bad_refresh_token" | "invalid_grant" | "expired_token") => {
+                return Err(self.invalidate())
+            }
+            Some(_) => return Err(format!("GitHub 自动续期失败 ({status})，请稍后重试")),
+            None => {}
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("GitHub 自动续期失败 ({status})，请稍后重试"));
+        }
+        let tokens = OAuthTokens::parse(&json, now_unix_sec())
+            .map_err(|_| "GitHub 续期响应不完整，请稍后重试")?;
+        self.tokens = Some(tokens);
+        // Persist the rotated pair even if the following Gist operation fails.
+        save_auth(self)
+    }
+
+    async fn renew_if_due(&mut self) -> Result<bool, String> {
+        let now = now_unix_sec();
+        let tokens = self.tokens.as_mut().ok_or(AUTH_REQUIRED)?;
+        if tokens.refresh_expires_at <= now {
+            return Err(AUTH_REQUIRED.into());
+        }
+        if !tokens.renewal_due(now) {
+            return Ok(false);
+        }
+        // Share the attempt timestamp across restarts, backups and restores.
+        tokens.last_renewal_at = now;
+        save_auth(self)?;
+        self.refresh().await?;
+        Ok(true)
+    }
+
+    async fn gist(
+        &mut self,
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let mut refreshed = self.renew_if_due().await?;
+        loop {
+            let response =
+                curl_json(method, url, Some(&self.credentials()?.access_token), body).await?;
+            if response.0 != 401 {
+                return Ok(response);
+            }
+            if refreshed {
+                return Err(self.invalidate());
+            }
+            self.refresh().await?;
+            refreshed = true;
+        }
+    }
 }
 
-async fn fetch_and_save_user(token: String) -> Result<GitHubStatus, String> {
-    let (status, json) =
-        curl_json("GET", "https://api.github.com/user", Some(&token), None).await?;
+async fn fetch_and_save_user(tokens: OAuthTokens) -> Result<GitHubStatus, String> {
+    let _guard = AUTH_LOCK.lock().await;
+    let token = &tokens.access_token;
+    let (status, json) = curl_json("GET", "https://api.github.com/user", Some(token), None).await?;
     if status < 200 || status >= 300 {
         let msg = json
             .get("message")
@@ -323,57 +451,33 @@ async fn fetch_and_save_user(token: String) -> Result<GitHubStatus, String> {
         .unwrap_or("")
         .to_string();
 
-    let prev = load_auth();
-    let (mut gist_id, last_backup_at) =
-        previous_backup(prev.as_ref(), &login, token.starts_with("github_pat_"))?;
-    if token.starts_with("github_pat_") {
-        let found = find_backup_gist_id(&token)
-            .await
-            .map_err(|e| format!("请检查令牌的 Gists 读写权限。{e}"))?;
-        gist_id = gist_id.or(found);
-    } else if gist_id.is_none() {
-        gist_id = find_backup_gist_id(&token).await.ok().flatten();
-    }
-    let auth = StoredGitHubAuth {
-        token,
+    let prev = load_auth().filter(|a| a.login.eq_ignore_ascii_case(&login));
+    let mut auth = StoredGitHubAuth {
+        tokens: Some(tokens),
         login: login.clone(),
         name,
         avatar_url,
-        gist_id,
-        last_backup_at,
+        gist_id: prev.as_ref().and_then(|a| a.gist_id.clone()),
+        last_backup_at: prev.and_then(|a| a.last_backup_at),
     };
+    if auth.gist_id.is_none() {
+        auth.gist_id = find_backup_gist_id(&mut auth).await?;
+    }
     save_auth(&auth)?;
     crate::logger::log_info("GITHUB", &format!("已登录 GitHub 账号 @{login}"));
     Ok(GitHubStatus::from_stored(&auth))
 }
 
-fn previous_backup(
-    previous: Option<&StoredGitHubAuth>,
-    login: &str,
-    device_token: bool,
-) -> Result<(Option<String>, Option<u64>), String> {
-    match previous {
-        Some(old) if old.login.eq_ignore_ascii_case(login) => {
-            Ok((old.gist_id.clone(), old.last_backup_at))
-        }
-        Some(old) if device_token => Err(format!(
-            "请使用原账号 @{} 的令牌。切换账号请先退出登录。",
-            old.login
-        )),
-        _ => Ok((None, None)),
-    }
-}
-
-async fn find_backup_gist_id(token: &str) -> Result<Option<String>, String> {
+async fn find_backup_gist_id(auth: &mut StoredGitHubAuth) -> Result<Option<String>, String> {
     let mut page = 1;
     loop {
-        let (status, json) = curl_json(
-            "GET",
-            &format!("https://api.github.com/gists?per_page=100&page={page}"),
-            Some(token),
-            None,
-        )
-        .await?;
+        let (status, json) = auth
+            .gist(
+                "GET",
+                &format!("https://api.github.com/gists?per_page=100&page={page}"),
+                None,
+            )
+            .await?;
         if status < 200 || status >= 300 {
             let msg = json
                 .get("message")
@@ -407,6 +511,31 @@ async fn find_backup_gist_id(token: &str) -> Result<Option<String>, String> {
     }
 }
 
+async fn renew_on_startup() -> Result<(), String> {
+    let _guard = AUTH_LOCK.lock().await;
+    let Some(mut auth) = load_auth() else {
+        return Ok(());
+    };
+    if auth.tokens.is_some() {
+        auth.renew_if_due().await?;
+    }
+    Ok(())
+}
+
+pub fn on_startup(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = renew_on_startup().await {
+            if err == AUTH_REQUIRED {
+                let _ = app.emit("github:auth-required", ());
+            } else {
+                crate::logger::log_error("GITHUB", "GitHub 启动续期失败，已保留本地会话");
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub fn github_status() -> GitHubStatus {
     match load_auth() {
@@ -416,15 +545,10 @@ pub fn github_status() -> GitHubStatus {
 }
 
 #[tauri::command]
-pub async fn github_start_device_flow(client_id: String) -> Result<DeviceCodeInfo, String> {
-    let cid = client_id.trim();
-    if cid.is_empty() {
-        return Err("请先填写 GitHub OAuth Client ID".to_string());
-    }
-
+pub async fn github_start_device_flow() -> Result<DeviceCodeInfo, String> {
     let body = serde_json::json!({
-        "client_id": cid,
-        "scope": "gist read:user"
+        "client_id": CLIENT_ID,
+        "scope": "gist read:user offline_access"
     })
     .to_string();
 
@@ -471,27 +595,18 @@ pub async fn github_start_device_flow(client_id: String) -> Result<DeviceCodeInf
 }
 
 #[tauri::command]
-pub async fn github_poll_device_flow(
-    client_id: String,
-    device_code: String,
-) -> Result<DevicePollResult, String> {
+pub async fn github_poll_device_flow(device_code: String) -> Result<DevicePollResult, String> {
     let body = serde_json::json!({
-        "client_id": client_id.trim(),
+        "client_id": CLIENT_ID,
         "device_code": device_code.trim(),
         "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
     })
     .to_string();
 
-    let (_, json) = curl_json(
-        "POST",
-        "https://github.com/login/oauth/access_token",
-        None,
-        Some(&body),
-    )
-    .await?;
+    let (_, json) = curl_json("POST", TOKEN_URL, None, Some(&body)).await?;
 
-    if let Some(token) = json.get("access_token").and_then(|v| v.as_str()) {
-        let account = fetch_and_save_user(token.to_string()).await?;
+    if json.get("access_token").is_some() {
+        let account = fetch_and_save_user(OAuthTokens::parse(&json, now_unix_sec())?).await?;
         return Ok(DevicePollResult {
             status: "authorized".to_string(),
             slow_down: false,
@@ -524,7 +639,8 @@ pub async fn github_poll_device_flow(
 }
 
 #[tauri::command]
-pub fn github_logout() -> Result<(), String> {
+pub async fn github_logout() -> Result<(), String> {
+    let _guard = AUTH_LOCK.lock().await;
     let path = auth_file_path()?;
     if path.exists() {
         fs::remove_file(path).map_err(|e| format!("清除 GitHub 登录状态失败: {e}"))?;
@@ -537,7 +653,8 @@ pub fn github_logout() -> Result<(), String> {
 pub async fn github_backup_sessions(
     custom_groups: Vec<String>,
 ) -> Result<GitHubBackupResult, String> {
-    let mut auth = load_auth().ok_or_else(|| "请先登录 GitHub".to_string())?;
+    let _guard = AUTH_LOCK.lock().await;
+    let mut auth = load_auth().ok_or_else(|| AUTH_REQUIRED.to_string())?;
     let sessions = load_raw_sessions()?;
     let session_count = sessions.len();
     let now = now_unix_sec();
@@ -564,31 +681,21 @@ pub async fn github_backup_sessions(
 
     let mut target_id = auth.gist_id.clone();
     if target_id.is_none() {
-        target_id = find_backup_gist_id(&auth.token).await?;
+        target_id = find_backup_gist_id(&mut auth).await?;
     }
 
     let (status, json) = if let Some(ref id) = target_id {
         let url = format!("https://api.github.com/gists/{id}");
-        let res = curl_json("PATCH", &url, Some(&auth.token), Some(&gist_body)).await?;
+        let res = auth.gist("PATCH", &url, Some(&gist_body)).await?;
         if res.0 == 404 {
-            curl_json(
-                "POST",
-                "https://api.github.com/gists",
-                Some(&auth.token),
-                Some(&gist_body),
-            )
-            .await?
+            auth.gist("POST", "https://api.github.com/gists", Some(&gist_body))
+                .await?
         } else {
             res
         }
     } else {
-        curl_json(
-            "POST",
-            "https://api.github.com/gists",
-            Some(&auth.token),
-            Some(&gist_body),
-        )
-        .await?
+        auth.gist("POST", "https://api.github.com/gists", Some(&gist_body))
+            .await?
     };
 
     if status < 200 || status >= 300 {
@@ -619,17 +726,18 @@ pub async fn github_backup_sessions(
 pub async fn github_restore_sessions(
     state: State<'_, MasterKeyState>,
 ) -> Result<GitHubRestoreResult, String> {
-    let mut auth = load_auth().ok_or_else(|| "请先登录 GitHub".to_string())?;
+    let _guard = AUTH_LOCK.lock().await;
+    let mut auth = load_auth().ok_or_else(|| AUTH_REQUIRED.to_string())?;
     let mut target_id = auth.gist_id.clone();
     if target_id.is_none() {
-        target_id = find_backup_gist_id(&auth.token).await?;
+        target_id = find_backup_gist_id(&mut auth).await?;
     }
     let Some(gist_id) = target_id else {
         return Err("未在 GitHub 找到 ShellX 云备份记录".to_string());
     };
 
     let url = format!("https://api.github.com/gists/{gist_id}");
-    let (status, json) = curl_json("GET", &url, Some(&auth.token), None).await?;
+    let (status, json) = auth.gist("GET", &url, None).await?;
     if status < 200 || status >= 300 {
         let msg = json
             .get("message")
@@ -672,46 +780,273 @@ pub async fn github_restore_sessions(
 mod tests {
     use super::*;
 
+    use serde_json::{json, Value};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    tokio::task_local! {
+        pub(super) static MOCK: Mock;
+    }
+
+    pub(super) struct Mock {
+        pub(super) path: PathBuf,
+        responses: RefCell<VecDeque<(u16, Value)>>,
+    }
+
+    impl Mock {
+        pub(super) fn request(
+            &self,
+            method: &str,
+            url: &str,
+            token: Option<&str>,
+            body: Option<&str>,
+        ) -> Result<(u16, Value), String> {
+            let (status, json) = self
+                .responses
+                .borrow_mut()
+                .pop_front()
+                .expect("unexpected retry");
+            if url == TOKEN_URL {
+                assert_eq!(method, "POST");
+                assert!(token.is_none());
+                assert_eq!(
+                    serde_json::from_str::<Value>(body.unwrap()).unwrap(),
+                    json!({
+                        "client_id": CLIENT_ID, "grant_type":"refresh_token", "refresh_token":"ghr_example"
+                    })
+                );
+                assert!(status != 401);
+            } else {
+                assert_eq!(url, "https://api.github.com/gists/abc");
+                assert!(matches!(
+                    (method, body),
+                    ("PATCH", Some("{}")) | ("GET", None)
+                ));
+                let stored = load_auth().unwrap();
+                assert_eq!(
+                    token,
+                    Some(stored.credentials().unwrap().access_token.as_str())
+                );
+            }
+            Ok((status, json))
+        }
+    }
+
+    async fn run_gist(
+        due: bool,
+        responses: Vec<(u16, Value)>,
+    ) -> (Result<(u16, Value), String>, StoredGitHubAuth) {
+        let mock = Mock {
+            path: std::env::temp_dir().join(format!("shellx-{}.json", uuid::Uuid::new_v4())),
+            responses: RefCell::new(responses.into()),
+        };
+        MOCK.scope(mock, async {
+            let mut auth = legacy();
+            let age = if due { 6 * 3600 + 1 } else { 0 };
+            auth.tokens = Some(pair(now_unix_sec() - age));
+            save_auth(&auth).unwrap();
+            let result = auth
+                .gist("PATCH", "https://api.github.com/gists/abc", Some("{}"))
+                .await;
+            let stored = load_auth().unwrap();
+            fs::remove_file(auth_file_path().unwrap()).unwrap();
+            MOCK.with(|mock| assert!(mock.responses.borrow().is_empty()));
+            assert_eq!(stored.gist_id.as_deref(), Some("abc"));
+            (result, stored)
+        })
+        .await
+    }
+
+    fn rotation() -> (u16, Value) {
+        (
+            200,
+            json!({"access_token":"gho_new","refresh_token":"ghr_new","expires_in":28800,"refresh_token_expires_in":15897600}),
+        )
+    }
+
+    #[test]
+    fn renewal_requires_more_than_six_hours() {
+        let tokens = pair(100);
+        assert!(!tokens.renewal_due(100 + 6 * 3600 - 1));
+        assert!(!tokens.renewal_due(100 + 6 * 3600));
+        assert!(tokens.renewal_due(100 + 6 * 3600 + 1));
+    }
+
+    #[tokio::test]
+    async fn failed_startup_is_throttled_but_401_can_refresh() {
+        let mock = Mock {
+            path: std::env::temp_dir().join(format!("shellx-{}.json", uuid::Uuid::new_v4())),
+            responses: RefCell::new(VecDeque::from([
+                (503, json!({})),
+                (401, json!({})),
+                rotation(),
+                (200, json!({})),
+            ])),
+        };
+        MOCK.scope(mock, async {
+            let mut auth = legacy();
+            auth.tokens = Some(pair(now_unix_sec() - 86400));
+            save_auth(&auth).unwrap();
+            assert!(renew_on_startup().await.is_err());
+            renew_on_startup().await.unwrap();
+            let mut stored = load_auth().unwrap();
+            assert_eq!(stored.credentials().unwrap().access_token, "gho_example");
+            stored
+                .gist("PATCH", "https://api.github.com/gists/abc", Some("{}"))
+                .await
+                .unwrap();
+            assert_eq!(stored.credentials().unwrap().access_token, "gho_new");
+            fs::remove_file(auth_file_path().unwrap()).unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn restore_renews_after_six_hours_and_backup_reuses_pair() {
+        let mock = Mock {
+            path: std::env::temp_dir().join(format!("shellx-{}.json", uuid::Uuid::new_v4())),
+            responses: RefCell::new(VecDeque::from([
+                rotation(),
+                (200, json!({})),
+                (200, json!({})),
+            ])),
+        };
+        MOCK.scope(mock, async {
+            let mut auth = legacy();
+            auth.tokens = Some(pair(now_unix_sec() - 6 * 3600 - 1));
+            save_auth(&auth).unwrap();
+            let url = "https://api.github.com/gists/abc";
+            auth.gist("GET", url, None).await.unwrap();
+            let mut stored = load_auth().unwrap();
+            assert_eq!(stored.credentials().unwrap().access_token, "gho_new");
+            stored.gist("PATCH", url, Some("{}")).await.unwrap();
+            renew_on_startup().await.unwrap();
+            MOCK.with(|mock| assert!(mock.responses.borrow().is_empty()));
+            fs::remove_file(auth_file_path().unwrap()).unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn monthly_startup_rotates_once_without_using_gists() {
+        let mock = Mock {
+            path: std::env::temp_dir().join(format!("shellx-{}.json", uuid::Uuid::new_v4())),
+            responses: RefCell::new(VecDeque::from([rotation()])),
+        };
+        MOCK.scope(mock, async {
+            renew_on_startup().await.unwrap();
+            let mut auth = legacy();
+            let old = pair(now_unix_sec() - 30 * 86400);
+            let previous_expiry = old.refresh_expires_at;
+            auth.tokens = Some(old);
+            save_auth(&auth).unwrap();
+            let (first, second) = tokio::join!(renew_on_startup(), renew_on_startup());
+            first.unwrap();
+            second.unwrap();
+            let stored = load_auth().unwrap();
+            fs::remove_file(auth_file_path().unwrap()).unwrap();
+            let tokens = stored.credentials().unwrap();
+            assert!(tokens.refresh_expires_at > previous_expiry);
+            assert_eq!(tokens.refresh_token, "ghr_new");
+            assert_eq!(stored.last_backup_at, Some(42));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refresh_before_expiry_or_retry_once_after_401() {
+        for due in [false, true] {
+            let mut replies = vec![rotation(), (200, json!({}))];
+            if !due {
+                replies.insert(0, (401, json!({})));
+            }
+            let (result, stored) = run_gist(due, replies).await;
+            assert_eq!(result.unwrap().0, 200);
+            let tokens = stored.credentials().unwrap();
+            assert_eq!(tokens.access_token, "gho_new");
+            assert_eq!(tokens.refresh_token, "ghr_new");
+        }
+    }
+
+    #[tokio::test]
+    async fn reauthorize_only_after_definitive_failure() {
+        for replies in [
+            vec![(401, json!({})), rotation(), (401, json!({}))],
+            vec![
+                (401, json!({})),
+                (200, json!({"error":"bad_refresh_token"})),
+            ],
+        ] {
+            let (result, stored) = run_gist(false, replies).await;
+            assert_eq!(result.unwrap_err(), AUTH_REQUIRED);
+            assert!(!GitHubStatus::from_stored(&stored).logged_in);
+        }
+        let (result, stored) = run_gist(true, vec![(503, json!({}))]).await;
+        assert_ne!(result.unwrap_err(), AUTH_REQUIRED);
+        assert_eq!(stored.credentials().unwrap().refresh_token, "ghr_example");
+        let (result, stored) = run_gist(false, vec![(403, json!({}))]).await;
+        assert_eq!(result.unwrap().0, 403);
+        assert!(stored.credentials().is_ok());
+    }
+
     fn legacy() -> StoredGitHubAuth {
         serde_json::from_str(r#"{"login":"alice","avatarUrl":"","token":"gho_example","gistId":"abc","lastBackupAt":42}"#).unwrap()
     }
 
+    fn pair(now: u64) -> OAuthTokens {
+        OAuthTokens::parse(
+            &serde_json::json!({
+                "access_token":"gho_example", "refresh_token":"ghr_example",
+                "expires_in":28800, "refresh_token_expires_in":15897600
+            }),
+            now,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn switching_to_device_token_preserves_only_same_account_backup() {
+    fn legacy_needs_sign_in_but_keeps_backup() {
         let old = legacy();
-        assert_eq!(
-            previous_backup(Some(&old), "Alice", true).unwrap(),
-            (Some("abc".into()), Some(42))
-        );
-        assert!(previous_backup(Some(&old), "bob", true).is_err());
-        assert_eq!(previous_backup(None, "alice", true).unwrap(), (None, None));
-        assert_eq!(
-            previous_backup(Some(&old), "bob", false).unwrap(),
-            (None, None)
-        );
+        assert!(!GitHubStatus::from_stored(&old).logged_in);
+        assert_eq!(old.gist_id.as_deref(), Some("abc"));
+        assert_eq!(old.last_backup_at, Some(42));
+    }
+
+    #[test]
+    fn validate_expirations() {
+        let tokens = pair(100);
+        assert_eq!(tokens.expires_at, 28900);
+        assert_eq!(tokens.refresh_expires_at, 15897700);
+        assert!(OAuthTokens::parse(&serde_json::json!({"access_token":"a"}), 0).is_err());
+        let mut auth = legacy();
+        auth.tokens = Some(tokens);
+        assert!(auth.credentials().is_err());
+        assert!(!GitHubStatus::from_stored(&auth).logged_in);
     }
 
     #[cfg(windows)]
     #[test]
-    fn independent_credentials_round_trip_without_exposing_tokens() {
-        for token in ["gho_example", "github_pat_home", "github_pat_office"] {
-            let mut auth = legacy();
-            auth.token = token.to_string();
-            let saved = serde_json::to_string(&auth).unwrap();
-            assert!(saved.contains("dpapi:"));
-            assert!(!saved.contains(token));
-            let loaded: StoredGitHubAuth = serde_json::from_str(&saved).unwrap();
-            assert_eq!(loaded.token, token);
-            let status = serde_json::to_value(GitHubStatus::from_stored(&loaded)).unwrap();
-            assert_eq!(status["deviceToken"], token.starts_with("github_pat_"));
-            assert_eq!(status["gistId"], "abc");
-            assert!(!status.to_string().contains(token));
+    fn protect_both_tokens() {
+        let mut auth = legacy();
+        auth.tokens = Some(pair(now_unix_sec()));
+        let saved = serde_json::to_string(&auth).unwrap();
+        assert_eq!(saved.matches("dpapi:").count(), 2);
+        let loaded: StoredGitHubAuth = serde_json::from_str(&saved).unwrap();
+        let status = serde_json::to_value(GitHubStatus::from_stored(&loaded)).unwrap();
+        assert_eq!(status["loggedIn"], true);
+        assert_eq!(status["gistId"], "abc");
+        let tokens = loaded.credentials().unwrap();
+        assert_eq!(tokens.access_token, "gho_example");
+        assert_eq!(tokens.refresh_token, "ghr_example");
+        for value in ["gho_example", "ghr_example"] {
+            assert!(!saved.contains(value));
+            assert!(!status.to_string().contains(value));
         }
     }
 
     #[test]
     fn reject_injected_curl_options() {
-        assert!(curl_config(Some("github_pat_a\"\nurl = bad"), None).is_err());
+        assert!(curl_config(Some("gho_a\"\nurl = bad"), None).is_err());
     }
 
     #[cfg(windows)]
@@ -733,7 +1068,7 @@ mod tests {
                 if let Some(i) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
                     if bytes.len() >= i + 4 + expected.len() {
                         assert!(String::from_utf8_lossy(&bytes[..i])
-                            .contains("Authorization: Bearer github_pat_office"));
+                            .contains("Authorization: Bearer gho_mock"));
                         assert_eq!(&bytes[i + 4..], expected.as_bytes());
                         break;
                     }
@@ -744,7 +1079,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let response = curl_json("PATCH", &url, Some("github_pat_office"), Some(&body))
+        let response = curl_json("PATCH", &url, Some("gho_mock"), Some(&body))
             .await
             .unwrap();
         assert_eq!(response.0, 200);

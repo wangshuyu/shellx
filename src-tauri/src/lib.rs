@@ -70,6 +70,7 @@ pub fn run() {
             }
 
             builder.build(app)?;
+            github::on_startup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -95,7 +96,6 @@ pub fn run() {
             settings::open_external_url,
             settings::open_app_dir,
             github::github_status,
-            github::github_login_device_token,
             github::github_start_device_flow,
             github::github_poll_device_flow,
             github::github_logout,

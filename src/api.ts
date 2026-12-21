@@ -45,12 +45,10 @@ export const api = {
   openAppDir: () => invoke<void>("open_app_dir"),
 
   githubStatus: () => invoke<GitHubStatus>("github_status"),
-  githubLoginDeviceToken: (token: string) =>
-    invoke<GitHubStatus>("github_login_device_token", { token }),
-  githubStartDeviceFlow: (clientId: string) =>
-    invoke<DeviceCodeInfo>("github_start_device_flow", { clientId }),
-  githubPollDeviceFlow: (clientId: string, deviceCode: string) =>
-    invoke<DevicePollResult>("github_poll_device_flow", { clientId, deviceCode }),
+  githubStartDeviceFlow: () =>
+    invoke<DeviceCodeInfo>("github_start_device_flow"),
+  githubPollDeviceFlow: (deviceCode: string) =>
+    invoke<DevicePollResult>("github_poll_device_flow", { deviceCode }),
   githubLogout: () => invoke<void>("github_logout"),
   githubBackupSessions: (customGroups: string[]) =>
     invoke<GitHubBackupResult>("github_backup_sessions", { customGroups }),
