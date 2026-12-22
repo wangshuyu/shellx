@@ -178,6 +178,23 @@ fn is_session_closed_err(err: &str) -> bool {
         || lower.contains("timeout")
 }
 
+fn should_retry_listing(err: &str) -> bool {
+    // Ignore the path in the listing error when checking for connection failures.
+    let cause = err.split_once("): ").map_or(err, |(_, cause)| cause);
+    is_session_closed_err(cause) || cause.to_ascii_lowercase().contains("connection lost")
+}
+
+#[test]
+fn listing_retries_connection_loss_but_not_path_errors() {
+    assert!(should_retry_listing(
+        "读取远程目录失败 (/联通/主机(claudeApi)/base_core): Connection lost: connection lost"
+    ));
+    assert!(should_retry_listing("读取远程目录超时 (/home): timeout"));
+    assert!(!should_retry_listing(
+        "读取远程目录失败 (/connection lost/closed): Permission denied"
+    ));
+}
+
 fn format_unix_mode(perm: u32, is_dir: bool) -> String {
     let mut s = String::with_capacity(10);
     s.push(if is_dir { 'd' } else { '-' });
@@ -386,7 +403,7 @@ pub async fn sftp_list(
     let sftp = get_or_open_sftp(&conn).await?;
     match list_with_sftp(&sftp, &path).await {
         Ok(res) => Ok(res),
-        Err(err) if is_session_closed_err(&err) => {
+        Err(err) if should_retry_listing(&err) => {
             let fresh = reset_and_reopen_sftp(&conn).await?;
             list_with_sftp(&fresh, &path).await
         }
