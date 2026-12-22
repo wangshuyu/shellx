@@ -16,7 +16,7 @@ nav{display:flex;gap:34px;font-size:15px;color:#45516a}
 nav a:first-child{color:#1462ed;font-weight:600}
 .source,.secondary{border:1px solid #d8dfeb;background:#fff;border-radius:9px;font-weight:600}
 .source{padding:7px 15px;font-size:15px}
-.source img:last-child{width:15px}
+.source img:last-child{width:15px}  
 
 /* Hero */
 .hero{position:relative;isolation:isolate;text-align:center;overflow:hidden;padding-bottom:36px;background:radial-gradient(ellipse at 50% 5%,#fff 5%,transparent 52%),linear-gradient(#f6faff,#dfedff 58%,#fff 94%)}

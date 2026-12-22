@@ -125,6 +125,17 @@ fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, pool: Arc<tokio::sync::Mutex<Sf
 
 async fn get_or_open_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSession>, String> {
     let mut guard = conn.sftp_pool.lock().await;
+    let check_idle = || {
+        if conn
+            .idle_disconnected
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            Err("空闲连接已断开，请点击右侧「重连」".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    check_idle()?;
 
     if let Some(best) = guard.sessions.iter().min_by_key(|s| Arc::strong_count(s)) {
         if Arc::strong_count(best) <= 1 || guard.sessions.len() >= guard.max_size {
@@ -146,7 +157,7 @@ async fn get_or_open_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSession>, S
                 .clone());
         }
         Err(_) => {
-            // Underlying SSH transport may have been dropped (e.g., JumpServer idle timeout); reconnect transparently
+            check_idle()?;
             let new_handle = Arc::new(establish_ssh_handle(&conn.config, &conn.auth).await?);
             *conn.handle.lock().await = new_handle.clone();
             guard.clear();

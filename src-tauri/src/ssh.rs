@@ -7,7 +7,7 @@ use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, Mutex};
 
@@ -39,11 +39,30 @@ impl SftpPool {
 }
 
 pub struct ActiveConnection {
+    pub idle_disconnected: std::sync::atomic::AtomicBool,
     pub auth: SshHandler,
     pub config: SessionConfig,
     pub handle: Arc<Mutex<Arc<Handle<SshHandler>>>>,
     pub shell_tx: mpsc::UnboundedSender<ShellCmd>,
     pub sftp_pool: Arc<Mutex<SftpPool>>,
+}
+
+fn idle_disconnect(elapsed: Duration, output: &[u8]) -> bool {
+    if elapsed >= Duration::from_secs(3600) {
+        return true;
+    }
+    let tail = String::from_utf8_lossy(output);
+    tail.contains("空闲时间超过") && tail.contains("分钟") && tail.contains("断开连接")
+}
+
+#[test]
+fn idle_disconnect_requires_manual_reconnect() {
+    assert!(!idle_disconnect(Duration::from_secs(3599), b""));
+    assert!(idle_disconnect(Duration::from_secs(3600), b""));
+    assert!(idle_disconnect(
+        Duration::from_secs(3599),
+        "空闲时间超过60分钟，断开连接".as_bytes()
+    ));
 }
 
 #[derive(Default)]
@@ -310,6 +329,7 @@ pub async fn ssh_connect(
     let (shell_tx, mut shell_rx) = mpsc::unbounded_channel::<ShellCmd>();
     let handle_arc = Arc::new(handle);
     let conn = Arc::new(ActiveConnection {
+        idle_disconnected: false.into(),
         auth,
         config,
         handle: Arc::new(Mutex::new(handle_arc.clone())),
@@ -350,6 +370,9 @@ pub async fn ssh_connect(
     tokio::spawn(async move {
         loop {
             let mut user_closed = false;
+            let mut last_input = Instant::now();
+            let mut output_tail = Vec::new();
+            let mut exited = false;
             loop {
                 tokio::select! {
                     cmd = shell_rx.recv() => {
@@ -358,6 +381,8 @@ pub async fn ssh_connect(
                                 if channel.data(&bytes[..]).await.is_err() {
                                     break;
                                 }
+                                last_input = Instant::now();
+                                output_tail.clear();
                             }
                             Some(ShellCmd::Resize { cols, rows }) => {
                                 cur_cols = cols.max(20);
@@ -374,14 +399,11 @@ pub async fn ssh_connect(
                     }
                     msg = channel.wait() => {
                         match msg {
-                            Some(ChannelMsg::Data { data }) => {
-                                let encoded = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
-                                let _ = app.emit("ssh:output", SshOutputEvent {
-                                    tab_id: emit_tab_id.clone(),
-                                    data: encoded,
-                                });
-                            }
+                            Some(ChannelMsg::Data { data }) |
                             Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                // The server's idle notice can span multiple SSH packets.
+                                output_tail.extend_from_slice(&data[data.len().saturating_sub(256)..]);
+                                output_tail.drain(..output_tail.len().saturating_sub(256));
                                 let encoded = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
                                 let _ = app.emit("ssh:output", SshOutputEvent {
                                     tab_id: emit_tab_id.clone(),
@@ -389,11 +411,8 @@ pub async fn ssh_connect(
                                 });
                             }
                             Some(ChannelMsg::ExitStatus { .. }) => {
-                                let _ = app.emit("ssh:shell_closed", SshClosedEvent {
-                                    tab_id: emit_tab_id.clone(),
-                                    reason: "远端 Shell 已退出".into(),
-                                });
-                                return;
+                                exited = true;
+                                break;
                             }
                             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
                                 break;
@@ -405,6 +424,27 @@ pub async fn ssh_connect(
             }
 
             if user_closed {
+                return;
+            }
+
+            let idle = idle_disconnect(last_input.elapsed(), &output_tail);
+            if idle || exited {
+                if idle {
+                    conn.idle_disconnected
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    conn.sftp_pool.lock().await.clear();
+                }
+                let _ = app.emit(
+                    "ssh:shell_closed",
+                    SshClosedEvent {
+                        tab_id: emit_tab_id.clone(),
+                        reason: if idle {
+                            "空闲连接已断开，请点击右侧「重连」".into()
+                        } else {
+                            "远端 Shell 已退出".into()
+                        },
+                    },
+                );
                 return;
             }
 
