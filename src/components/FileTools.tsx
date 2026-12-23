@@ -57,6 +57,14 @@ function Permissions({ initial }: { initial: string }) {
         <input name="recursive" type="checkbox" />
         递归修改所有子目录及文件（统一使用上述权限）
       </label>
+      <small className="permission-help">
+        <span>三位数字从左到右分别对应所有者、用户组、其他用户。</span>
+        <span>每位按权限相加，读 4、写 2、执行 1，无权限为 0。目录的执行权允许进入目录。</span>
+        <span><b>600</b> 私密文件，仅所有者可读写。</span>
+        <span><b>644</b> 普通文件，所有者可读写，其余人只读。</span>
+        <span><b>700</b> 私有目录或脚本，仅所有者可读、写、执行。</span>
+        <span><b>755</b> 共享目录或脚本，所有者可读、写、执行，其余人可读、执行。</span>
+      </small>
     </>
   );
 }

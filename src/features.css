@@ -63,6 +63,29 @@
 .sx-dialog label {
   display: block;
 }
+.permission-help {
+  display: grid;
+  gap: 3px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.permission-help b {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.transfer-conflict-actions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.transfer-conflict-actions input {
+  vertical-align: middle;
+}
 .sx-dialog input:where([type="checkbox"], [type="radio"]) {
   margin-right: 6px;
 }

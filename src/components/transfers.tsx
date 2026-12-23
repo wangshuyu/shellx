@@ -14,29 +14,21 @@ async function conflict(src: FileEntry, dst: FileEntry, resumable: boolean) {
         <br />
         目标　　{describe(dst)}
       </div>
-      <div role="radiogroup" aria-label="同名文件处理方式">
-        {[
-          ["skip", "跳过"],
-          ["overwrite", "覆盖"],
-          ["newer", "仅覆盖较旧文件"],
-          ["rename", "自动重命名"],
-          ["resume", "核对已有内容后续传"],
-        ].map(([value, label]) => {
-          if (value === "resume" && !resumable) return null;
-          return (
-            <label key={value}>
-              <input type="radio" name="choice" value={value} defaultChecked={value === "skip"} />
-              {label}
-            </label>
-          );
-        })}
+      <div className="transfer-conflict-actions">
+        <label htmlFor="conflict-choice">操作</label>
+        <select id="conflict-choice" name="choice" defaultValue="overwrite">
+          <option value="overwrite">覆盖</option>
+          <option value="skip">跳过</option>
+          <option value="rename">重命名</option>
+          <option value="newer">仅覆盖较旧文件</option>
+          {resumable && <option value="resume">核对已有内容后续传</option>}
+        </select>
+        <label title="本次传输的其余同类冲突也这样处理">
+          <input name="all" type="checkbox" />
+          全部应用
+        </label>
       </div>
-      <label>
-        <input name="all" type="checkbox" />
-        本次传输的其余同类冲突也这样处理
-      </label>
     </>,
-    ["继续"],
   );
   if (!data) throw Error("已取消传输");
   return { choice: String(data.get("choice")), all: data.has("all") };

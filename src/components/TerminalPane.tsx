@@ -296,19 +296,6 @@ export function TerminalPane({
       void pasteSafe(term, e.clipboardData?.getData("text/plain") ?? "");
     };
     el.addEventListener("paste", onPaste, true);
-    const cwd = term.parser.registerOscHandler(7, (value) => {
-      try {
-        const url = new URL(value);
-        if (url.protocol === "file:") {
-          const path = decodeURIComponent(url.pathname);
-          if (!/[\x00-\x1f]/.test(path))
-            window.dispatchEvent(new CustomEvent("shellx:cwd", { detail: { tabId, path } }));
-        }
-      } catch {
-        /* malformed OSC */
-      }
-      return true;
-    });
     el.addEventListener("mouseup", onMouseUp);
     el.addEventListener("contextmenu", onContextMenu);
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -344,7 +331,6 @@ export function TerminalPane({
     });
 
     return () => {
-      cwd.dispose();
       el.removeEventListener("paste",onPaste,true);
       el.removeEventListener("mouseup", onMouseUp);
       el.removeEventListener("contextmenu", onContextMenu);

@@ -7,7 +7,6 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeftRight,
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -26,7 +25,7 @@ import {
   Pencil,
   Play,
   RefreshCw,
-  Terminal as TerminalIcon,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -774,20 +773,6 @@ export function SftpPane({
     });
   };
 
-  const [follow, setFollow] = useState(false);
-  useEffect(() => {
-    if (!follow || !activated || isFtp || syncParents) return;
-    const change = (event: Event) => {
-      const detail = (event as CustomEvent<{ tabId: string; path: string }>).detail;
-      if (detail.tabId !== tabId) return;
-      if (rightKind === "remote") {
-        if (detail.path !== remotePathRef.current) void loadRemote(detail.path);
-      } else if (leftKind === "remote" && detail.path !== localPathRef.current)
-        void loadLocal(detail.path);
-    };
-    window.addEventListener("shellx:cwd", change);
-    return () => window.removeEventListener("shellx:cwd", change);
-  }, [tabId, activated, follow, isFtp, syncParents, leftKind, rightKind, loadLocal, loadRemote]);
 
   const task = useRef<"idle" | "run" | "pause" | "cancel">("idle");
   const [activity, setActivity] = useState("");
@@ -1408,7 +1393,6 @@ export function SftpPane({
             disabled={!localPath || !remotePath || loadingLocal || loadingRemote}
             title="以当前两侧目录为起点，同步进入同名子目录或返回上级。越过起点前会询问是否退出同步。"
             onClick={() => {
-              setFollow(false);
               setSyncParents(syncBrowse ? null : []);
             }}
           >
@@ -2137,6 +2121,60 @@ export function SftpPane({
           style={{ left: Math.min(ctxMenu.x, window.innerWidth-210), top: Math.max(4, Math.min(ctxMenu.y, window.innerHeight-420)), maxHeight:"min(410px, 90vh)", overflowY:"auto" }}
           onClick={(e) => e.stopPropagation()}
         >
+          {ctxTargets.length > 0 && (
+            <button
+              className="ctx-item"
+              style={{ fontWeight: 600 }}
+              onClick={() => {
+                const { side } = ctxMenu;
+                const targets = [...ctxTargets];
+                setCtxMenu(null);
+                if (side === "local") handleUploadMany(targets);
+                else handleDownloadMany(targets);
+              }}
+            >
+              {ctxMenu.side === "local" ? <Upload size={13} /> : <Download size={13} />}
+              {ctxTargets.length > 1 ? `传输 (${ctxTargets.length} 项)` : "传输"}
+            </button>
+          )}
+          {contextPair && (
+            <button className="ctx-item" onClick={() => {
+              setCtxMenu(null);
+              setDiffSources(contextPair);
+            }}>
+              <Columns2 size={13} />
+              文件对比
+            </button>
+          )}
+          {ctxTargets.length === 1 && !ctxTargets[0].isDir && (
+            <button
+              className="ctx-item" title="使用外部编辑器编辑"
+              onClick={() => {
+                const { side } = ctxMenu;
+                const entry = ctxTargets[0];
+                setCtxMenu(null);
+                handleEditInEditor(side, entry);
+              }}
+            >
+              <FileText size={13} />
+              编辑
+            </button>
+          )}
+          {ctxTargets.length === 1 && (
+            <button
+              className="ctx-item"
+              onClick={() => {
+                const { side } = ctxMenu;
+                const entry = ctxTargets[0];
+                setCtxMenu(null);
+                handleRename(side, entry);
+              }}
+            >
+              <Pencil size={13} />
+              重命名
+            </button>
+          )}
+          {ctxTargets.length > 0 && <div className="ctx-sep" />}
           {ctxTargets.length > 0 && (ctxMenu.side === "local" ? leftKind : rightKind) === "remote" && (
             <>
               <button
@@ -2151,6 +2189,7 @@ export function SftpPane({
                   }
                 }}
               >
+                <ShieldCheck size={13} />
                 修改权限…
               </button>
               {!isFtp && ctxTargets.length === 1 && ctxTargets[0].isDir && (
@@ -2169,45 +2208,6 @@ export function SftpPane({
                 </button>
               )}
             </>
-          )}
-          {contextPair && (
-            <button className="ctx-item" onClick={() => {
-              setCtxMenu(null);
-              setDiffSources(contextPair);
-            }}>
-              <Columns2 size={13} />
-              对比文件
-            </button>
-          )}
-          {ctxTargets.length > 0 && (
-            <button
-              className="ctx-item"
-              style={{ fontWeight: 600 }}
-              onClick={() => {
-                const { side } = ctxMenu;
-                const targets = [...ctxTargets];
-                setCtxMenu(null);
-                if (side === "local") handleUploadMany(targets);
-                else handleDownloadMany(targets);
-              }}
-            >
-              {ctxMenu.side === "local" ? <Upload size={13} /> : <Download size={13} />}
-              {ctxTargets.length > 1 ? `传输 (${ctxTargets.length} 项)` : "传输"}
-            </button>
-          )}
-          {ctxTargets.length === 1 && !ctxTargets[0].isDir && (
-            <button
-              className="ctx-item"
-              onClick={() => {
-                const { side } = ctxMenu;
-                const entry = ctxTargets[0];
-                setCtxMenu(null);
-                handleEditInEditor(side, entry);
-              }}
-            >
-              <FileText size={13} />
-              外部编辑器编辑
-            </button>
           )}
           {ctxTargets.length > 0 &&
             (ctxMenu.side === "local" ? leftKind : rightKind) === "local" &&
@@ -2240,24 +2240,6 @@ export function SftpPane({
               </button>
             );
           })()}
-          {ctxTargets.length > 0 && <div className="ctx-sep" />}
-          {ctxTargets.length === 1 && (
-            <>
-              <button
-                className="ctx-item"
-                onClick={() => {
-                  const { side } = ctxMenu;
-                  const entry = ctxTargets[0];
-                  setCtxMenu(null);
-                  handleRename(side, entry);
-                }}
-              >
-                <Pencil size={13} />
-                重命名
-              </button>
-              <div className="ctx-sep" />
-            </>
-          )}
           <button
             className="ctx-item"
             onClick={() => {
@@ -2309,25 +2291,6 @@ export function SftpPane({
               >
                 <Eye size={13} />
                 管理排除文件 ({hiddenEntriesList.length})
-              </button>
-            </>
-          )}
-          {!isFtp && (ctxMenu.side === "local" ? leftKind : rightKind) === "remote" && (
-            <>
-              <div className="ctx-sep" />
-              <button
-                className="ctx-item"
-                aria-pressed={follow}
-                title="需要远程 Shell 输出 OSC 7 工作目录"
-                onClick={() => {
-                  setCtxMenu(null);
-                  setSyncParents(null);
-                  setFollow((v) => !v);
-                }}
-              >
-                <TerminalIcon size={13} />
-                <span>跟随终端</span>
-                {follow && <Check className="ctx-shortcut" size={13} />}
               </button>
             </>
           )}
