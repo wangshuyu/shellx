@@ -1337,6 +1337,7 @@ export default function App() {
         />
 
         <SettingsPane
+          sessions={sessions}
           visible={isSettingsActive}
           activeCategory={settingsCategory}
           onCategoryChange={setSettingsCategory}

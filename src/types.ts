@@ -76,6 +76,7 @@ export interface AppSettings {
   transferExcludeRules: string;
   globalExcludeRules: string;
   localHiddenPaths: Record<string, string>;
+  remoteHiddenPaths: Record<string, string[]>;
   showHidden: boolean;
   sftpSplitRatio: number;
   transferPanelHeight: number;

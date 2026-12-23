@@ -161,12 +161,6 @@ function persistSettingsPatch(patch: Partial<AppSettings>): void {
     .catch(console.error);
 }
 
-function getBaseName(p: string): string {
-  const trimmed = p.replace(/[\\/]+$/, "");
-  const idx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
-}
-
 function toggleSort(prev: SortState, key: SortKey): SortState {
   if (prev.key === key) {
     return { key, dir: prev.dir === "asc" ? "desc" : "asc" };
@@ -253,8 +247,13 @@ export function SftpPane({
   const syncRevision = useRef(0);
   const [showHidden, setShowHidden] = useState<boolean>(true);
   const [localHiddenMap, setLocalHiddenMap] = useState<Record<string, string>>({});
+  const [remoteHiddenPaths, setRemoteHiddenPaths] = useState<AppSettings["remoteHiddenPaths"]>({});
+  const remoteHidden = useMemo(
+    () => new Set(remoteHiddenPaths[session.id]),
+    [remoteHiddenPaths, session.id],
+  );
   const [showManualHidden, setShowManualHidden] = useState(false);
-  const [hiddenManagerOpen, setHiddenManagerOpen] = useState(false);
+
   const [transferConcurrency, setTransferConcurrency] = useState<number>(3);
   const [excludeRulesText, setExcludeRulesText] = useState<string>("");
   const [globalExcludeRulesText, setGlobalExcludeRulesText] = useState<string>("");
@@ -264,6 +263,10 @@ export function SftpPane({
       setSplitRatio(cfg.sftpSplitRatio);
       setTransferHeight(cfg.transferPanelHeight);
       setShowHidden(cfg.showHidden);
+      const remote = cfg.remoteHiddenPaths ?? {};
+      setRemoteHiddenPaths(previous =>
+        JSON.stringify(previous) === JSON.stringify(remote) ? previous : remote
+      );
       const hidden = normalizeHiddenMap(cfg.localHiddenPaths);
       setLocalHiddenMap((previous) =>
         Object.keys(previous).length === Object.keys(hidden).length &&
@@ -305,10 +308,11 @@ export function SftpPane({
     [globalExcludeRulesText],
   );
 
-  const hiddenEntriesList = useMemo(
-    () => Object.entries(localHiddenMap).sort((a, b) => a[1].localeCompare(b[1])),
-    [localHiddenMap],
-  );
+  const contextKind = ctxMenu?.side === "local" ? leftKind : rightKind;
+  const hiddenCount = Object.keys(localHiddenMap).length + remoteHidden.size;
+  const isExcluded = useCallback((kind: "local" | "remote", path: string) =>
+    kind === "local" ? normalizeLocalKey(path) in localHiddenMap : remoteHidden.has(path),
+  [localHiddenMap, remoteHidden]);
 
   const toggleShowHidden = () => {
     setShowHidden((prev) => {
@@ -318,42 +322,37 @@ export function SftpPane({
     });
   };
 
-  const toggleLocalHiddenPath = (path: string) => {
-    const key = normalizeLocalKey(path);
-    setLocalHiddenMap((prev) => {
-      const next = { ...prev };
-      if (key in next) delete next[key];
-      else next[key] = path;
-      persistSettingsPatch({ localHiddenPaths: next });
-      return next;
-    });
-  };
-
-  const setLocalHiddenBatch = (paths: string[], hide: boolean) => {
-    setLocalHiddenMap((prev) => {
-      const next = { ...prev };
+  const setHiddenBatch = (kind: "local" | "remote", paths: string[], hide: boolean) => {
+    if (kind === "remote") {
+      const updated = new Set(remoteHidden);
       for (const path of paths) {
-        const key = normalizeLocalKey(path);
-        if (hide) next[key] = path;
-        else delete next[key];
+        if (hide) updated.add(path);
+        else updated.delete(path);
       }
-      persistSettingsPatch({ localHiddenPaths: next });
-      return next;
-    });
-  };
-
-  const clearLocalHiddenPaths = () => {
-    setLocalHiddenMap({});
-    persistSettingsPatch({ localHiddenPaths: {} });
+      const next = { ...remoteHiddenPaths };
+      if (updated.size) next[session.id] = [...updated];
+      else delete next[session.id];
+      setRemoteHiddenPaths(next);
+      persistSettingsPatch({ remoteHiddenPaths: next });
+      return;
+    }
+    const next = { ...localHiddenMap };
+    for (const path of paths) {
+      const key = normalizeLocalKey(path);
+      if (hide) next[key] = path;
+      else delete next[key];
+    }
+    setLocalHiddenMap(next);
+    persistSettingsPatch({ localHiddenPaths: next });
   };
 
   const includeEntry = useCallback((entry: FileEntry, side: "left" | "right") => {
     if (!showHidden && isHiddenEntry(entry.name)) return false;
     if (showManualHidden) return true;
     const kind = side === "left" ? leftKind : rightKind;
-    if (kind === "local" && normalizeLocalKey(entry.path) in localHiddenMap) return false;
+    if (isExcluded(kind, entry.path)) return false;
     return !matchesExcludePattern(entry.name, globalExcludePatterns);
-  }, [leftKind, rightKind, showHidden, showManualHidden, localHiddenMap, globalExcludePatterns]);
+  }, [leftKind, rightKind, showHidden, showManualHidden, isExcluded, globalExcludePatterns]);
 
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const differences = compare ? comparison?.differences : null;
@@ -1001,7 +1000,17 @@ export function SftpPane({
   const navigateParent = (side: "local" | "remote") => {
     if (syncParents?.length) {
       const { left, right } = syncParents[syncParents.length - 1];
-      return navigatePair(left, right, syncParents.slice(0, -1));
+      if (syncing.current || loadingLocal || loadingRemote) return;
+      const parents = syncParents.slice(0, -1);
+      const cached = compare && !comparisonOffline && comparisonCache.takeParent(left, right);
+      if (!cached) return navigatePair(left, right, parents);
+      syncRevision.current++;
+      setLocalError(null);
+      setRemoteError(null);
+      applyLocal(cached[0]);
+      applyRemote(cached[1]);
+      setSyncParents(parents);
+      return;
     }
     const [kind, path] = side === "local" ? [leftKind, localPath] : [rightKind, remotePath];
     if (!path) return;
@@ -1014,6 +1023,12 @@ export function SftpPane({
     const others = side === "local" ? remoteEntries : localEntries;
     const match = others.find((item) => item.isDir && item.name === entry.name);
     if (!match) return navigateSingle(side, entry.path, "另一侧没有同名目录");
+    if (compare && !syncing.current && !loadingLocal && !loadingRemote) {
+      comparisonCache.rememberParent(
+        { path: localPath, entries: localEntries },
+        { path: remotePath, entries: remoteEntries },
+      );
+    }
     return navigatePair(
       side === "local" ? entry.path : match.path,
       side === "remote" ? entry.path : match.path,
@@ -1354,7 +1369,7 @@ export function SftpPane({
                 if (e.key === "Enter") void navigateSingle("local", localInput, "手动跳转将离开当前同步路径");
               }}
             />
-            <button className="icon-btn" title="刷新" onClick={() => loadLocal(localPath)}>
+            <button className="icon-btn" title="刷新" onClick={() => compare ? refreshComparison() : loadLocal(localPath)}>
               <RefreshCw size={14} />
             </button>
           </div>
@@ -1380,7 +1395,7 @@ export function SftpPane({
                 if (e.key === "Enter") void navigateSingle("remote", remoteInput, "手动跳转将离开当前同步路径");
               }}
             />
-            <button className="icon-btn" title="刷新" onClick={() => loadRemote(remotePath)}>
+            <button className="icon-btn" title="刷新" onClick={() => compare ? refreshComparison() : loadRemote(remotePath)}>
               <RefreshCw size={14} />
             </button>
           </div>
@@ -1422,7 +1437,7 @@ export function SftpPane({
             {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
             显示隐藏文件
           </button>
-          {(hiddenEntriesList.length > 0 || globalExcludePatterns.length > 0) && (
+          {(hiddenCount > 0 || globalExcludePatterns.length > 0) && (
             <button
               type="button"
               className={`sync-pill ${showManualHidden ? "active" : ""}`}
@@ -1434,8 +1449,8 @@ export function SftpPane({
               onClick={() => setShowManualHidden((v) => !v)}
             >
               {showManualHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-              {hiddenEntriesList.length > 0
-                ? `排除文件 (${hiddenEntriesList.length})`
+              {hiddenCount > 0
+                ? `排除文件 (${hiddenCount})`
                 : "全局排除"}
             </button>
           )}
@@ -1460,7 +1475,7 @@ export function SftpPane({
                 aria-live="polite"
                 title={
                   comparison
-                    ? `扫描 ${comparison.listedNow} 对子目录 · 校验 ${comparison.checkedNow} 对文件`
+                    ? `复用 ${comparison.reused} 项 · 扫描 ${comparison.listedNow} 对子目录 · 校验 ${comparison.checkedNow} 对文件`
                     : undefined
                 }
               >
@@ -1584,7 +1599,7 @@ export function SftpPane({
                     if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
                     const diff = differences?.get(entry.name);
                     const isManualHidden =
-                      leftKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
+                      isExcluded(leftKind, entry.path);
                     const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
                     const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
                     return (
@@ -1754,7 +1769,7 @@ export function SftpPane({
                         if (!entry) return <tr key={`gap-${index}`} aria-hidden="true"><td colSpan={3} /></tr>;
                         const diff = differences?.get(entry.name);
                         const isManualHidden =
-                          rightKind === "local" && normalizeLocalKey(entry.path) in localHiddenMap;
+                          isExcluded(rightKind, entry.path);
                         const isRuleHidden = matchesExcludePattern(entry.name, globalExcludePatterns);
                         const isHidden = isHiddenEntry(entry.name) || isManualHidden || isRuleHidden;
                         return (
@@ -2210,16 +2225,15 @@ export function SftpPane({
             </>
           )}
           {ctxTargets.length > 0 &&
-            (ctxMenu.side === "local" ? leftKind : rightKind) === "local" &&
             (() => {
-            const allHidden = ctxTargets.every((e) => normalizeLocalKey(e.path) in localHiddenMap);
+            const allHidden = ctxTargets.every((e) => isExcluded(contextKind, e.path));
             return (
               <button
                 className="ctx-item"
                 onClick={() => {
                   const paths = ctxTargets.map((e) => e.path);
                   setCtxMenu(null);
-                  setLocalHiddenBatch(paths, !allHidden);
+                  setHiddenBatch(contextKind, paths, !allHidden);
                 }}
               >
                 {allHidden ? (
@@ -2231,9 +2245,9 @@ export function SftpPane({
                   <>
                     <EyeOff size={13} />
                     {ctxTargets.length > 1
-                      ? `排除选中项 (${ctxTargets.length} 项)`
+                      ? `排除${ctxTargets.every(e => e.isDir) ? "文件夹" : "选中项"} (${ctxTargets.length} 项)`
                       : ctxTargets[0].isDir
-                        ? "排除此文件夹"
+                        ? "排除文件夹"
                         : "排除此文件"}
                   </>
                 )}
@@ -2256,7 +2270,8 @@ export function SftpPane({
             onClick={() => {
               const { side } = ctxMenu;
               setCtxMenu(null);
-              if (side === "local") loadLocal(localPath);
+              if (compare) refreshComparison();
+              else if (side === "local") loadLocal(localPath);
               else loadRemote(remotePath);
             }}
           >
@@ -2282,16 +2297,6 @@ export function SftpPane({
                 <FolderOpen size={13} />
                 在资源管理器中打开
               </button>
-              <button
-                className="ctx-item"
-                onClick={() => {
-                  setCtxMenu(null);
-                  setHiddenManagerOpen(true);
-                }}
-              >
-                <Eye size={13} />
-                管理排除文件 ({hiddenEntriesList.length})
-              </button>
             </>
           )}
           {ctxTargets.length > 0 && (
@@ -2311,55 +2316,6 @@ export function SftpPane({
               </button>
             </>
           )}
-        </div>
-      )}
-
-      {hiddenManagerOpen && (
-        <div className="modal-backdrop" onClick={() => setHiddenManagerOpen(false)}>
-          <div className="modal" style={{ width: 560 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <span>本地排除文件 ({hiddenEntriesList.length})</span>
-              <button className="icon-btn" onClick={() => setHiddenManagerOpen(false)} title="关闭">
-                <X size={15} />
-              </button>
-            </div>
-            <div className="modal-body">
-              {hiddenEntriesList.length === 0 ? (
-                <div className="hidden-mgr-empty">
-                  暂无排除的文件或文件夹。在左侧本地列表右键即可排除。
-                </div>
-              ) : (
-                <div className="hidden-mgr-list">
-                  {hiddenEntriesList.map(([key, fullPath]) => (
-                    <div key={key} className="hidden-mgr-item">
-                      <div className="hidden-mgr-info">
-                        <div className="hidden-mgr-name">{getBaseName(fullPath)}</div>
-                        <div className="hidden-mgr-path" title={fullPath}>
-                          {fullPath}
-                        </div>
-                      </div>
-                      <button
-                        className="btn"
-                        onClick={() => toggleLocalHiddenPath(fullPath)}
-                      >
-                        恢复
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="modal-footer">
-              {hiddenEntriesList.length > 0 && (
-                <button className="btn" onClick={clearLocalHiddenPaths}>
-                  全部恢复
-                </button>
-              )}
-              <button className="btn btn-primary" onClick={() => setHiddenManagerOpen(false)}>
-                关闭
-              </button>
-            </div>
-          </div>
         </div>
       )}
 

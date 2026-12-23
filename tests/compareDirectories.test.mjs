@@ -246,3 +246,19 @@ test("content decides equality regardless of timestamps, empty files need no rea
     different: "content", unreadable: "incomplete",
   });
 });
+
+test("returning to a parent restores both listings until refresh or mutation", () => {
+  const cache = new ComparisonCache();
+  const left = { path: "local", entries: [dir("local/a")] };
+  const right = { path: "remote", entries: [dir("remote/a")] };
+  cache.rememberParent(left, right);
+  assert.equal(cache.takeParent("remote", "local"), undefined);
+  assert.deepEqual(cache.takeParent("local", "remote"), [left, right]);
+  assert.equal(cache.takeParent("local", "remote"), undefined);
+  cache.rememberParent(left, right);
+  cache.invalidate("remote/a/new");
+  assert.equal(cache.takeParent("local", "remote"), undefined);
+  cache.rememberParent(left, right);
+  cache.clear();
+  assert.equal(cache.takeParent("local", "remote"), undefined);
+});

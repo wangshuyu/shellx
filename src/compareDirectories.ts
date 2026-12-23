@@ -57,6 +57,21 @@ export class ComparisonCache {
   private levels = new Map<string, PendingLevel>();
   private pendingPairs = 0;
   private revision = 0;
+  private parents = new Map<string, [DirListing, DirListing]>();
+
+  rememberParent(left: DirListing, right: DirListing) {
+    const key = JSON.stringify([left.path, right.path]);
+    this.parents.delete(key);
+    if (this.parents.size >= 16) this.parents.delete(this.parents.keys().next().value!);
+    this.parents.set(key, [left, right]);
+  }
+
+  takeParent(left: string, right: string) {
+    const key = JSON.stringify([left, right]);
+    const listings = this.parents.get(key);
+    this.parents.delete(key);
+    return listings;
+  }
 
   get generation() { return this.revision; }
 
@@ -95,6 +110,7 @@ export class ComparisonCache {
 
   clear() {
     this.revision++;
+    this.parents.clear();
     this.files.clear();
     this.directories.clear();
     this.levels.clear();
@@ -103,6 +119,7 @@ export class ComparisonCache {
 
   invalidate(...paths: string[]) {
     this.revision++;
+    this.parents.clear();
     const within = (child: string, parent: string) =>
       child === parent || child.startsWith(parent.replace(/[\\/]+$/, "") + "/") ||
       child.startsWith(parent.replace(/[\\/]+$/, "") + "\\");

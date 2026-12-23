@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { TERMINAL_THEMES } from "../terminalThemes";
-import type { AppSettings, LogInfo, UpdateCheckResult } from "../types";
+import type { AppSettings, LogInfo, SessionConfig, UpdateCheckResult } from "../types";
 
 export type SettingsTab = "general" | "terminal" | "transfer" | "logs" | "security" | "update";
 
@@ -41,6 +41,7 @@ const COMMON_EXCLUDE_PRESETS = [
 ];
 
 interface Props {
+  sessions: SessionConfig[];
   visible: boolean;
   activeCategory: SettingsTab;
   onCategoryChange: (tab: SettingsTab) => void;
@@ -99,6 +100,7 @@ const NAV_ITEMS: { id: SettingsTab; label: string; icon: typeof Compass }[] = [
 ];
 
 export function SettingsPane({
+  sessions,
   visible,
   activeCategory,
   onCategoryChange,
@@ -121,6 +123,7 @@ export function SettingsPane({
     transferExcludeRules: "",
     globalExcludeRules: "",
     localHiddenPaths: {},
+    remoteHiddenPaths: {},
     showHidden: true,
     sftpSplitRatio: 50,
     transferPanelHeight: 190,
@@ -198,6 +201,39 @@ export function SettingsPane({
     api.masterPasswordStatus().then((s) => setMasterEnabled(s.enabled)).catch(() => {});
     refreshLogs();
   }, [visible, initialUpdateResult]);
+
+  const [restoring, setRestoring] = useState(false);
+  const excludedGroups = [
+    { id: null, label: "本地", paths: Object.values(settings.localHiddenPaths) },
+    ...Object.entries(settings.remoteHiddenPaths ?? {}).map(([id, paths]) => {
+      const session = sessions.find(item => item.id === id);
+      return { id, label: session ? "远程 · " + session.name + " (" + session.host + ")" : "远程 · " + id, paths };
+    }),
+  ].filter(group => group.paths.length);
+
+  const restoreExcluded = async (id: string | null, path?: string) => {
+    setRestoring(true);
+    try {
+      const patch: Partial<AppSettings> = {};
+      if (id === null) {
+        patch.localHiddenPaths = Object.fromEntries(
+          Object.entries(settings.localHiddenPaths).filter(([, value]) => path !== undefined && value !== path)
+        );
+      } else {
+        const remote = { ...settings.remoteHiddenPaths };
+        remote[id] = path === undefined ? [] : remote[id].filter(value => value !== path);
+        if (!remote[id].length) delete remote[id];
+        patch.remoteHiddenPaths = remote;
+      }
+      const saved = await api.patchAppSettings(patch);
+      setSettings(saved);
+      window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
+    } catch (error) {
+      setNotice({ kind: "err", text: String(error) });
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   const updateConcurrency = (n: number) => {
     setTransferConcurrency(n);
@@ -780,6 +816,33 @@ export function SettingsPane({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="settings-card settings-card-stack">
+                <div className="settings-card-title">排除管理</div>
+                <div className="settings-card-desc">管理在文件列表中右键排除的文件和文件夹。恢复后仍会应用全局排除规则。</div>
+                {!excludedGroups.length && <div className="hidden-mgr-empty">暂无手动排除项</div>}
+                {excludedGroups.map(({ id, label, paths }) => (
+                  <div key={JSON.stringify(id)}>
+                    <div className="settings-card-head">
+                      <strong>{label} ({paths.length})</strong>
+                      <button className="btn btn-sm" disabled={restoring} onClick={() => restoreExcluded(id)}>
+                        恢复本组全部
+                      </button>
+                    </div>
+                    <div className="hidden-mgr-list">
+                      {paths.map(path => (
+                        <div className="hidden-mgr-item" key={path}>
+                          <div className="hidden-mgr-info">
+                            <div className="hidden-mgr-name">{path.split(/[\/]/).filter(Boolean).pop() || path}</div>
+                            <div className="hidden-mgr-path" title={path}>{path}</div>
+                          </div>
+                          <button className="btn btn-sm" disabled={restoring} onClick={() => restoreExcluded(id, path)}>恢复</button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div className="settings-card settings-card-stack">
