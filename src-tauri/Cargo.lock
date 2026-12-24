@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "shellx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3935,6 +3935,7 @@ dependencies = [
  "ring",
  "russh",
  "russh-sftp",
+ "semver",
  "serde",
  "serde_json",
  "suppaftp",

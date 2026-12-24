@@ -2728,6 +2728,19 @@ select:focus {
   word-break: break-word;
 }
 
+.settings-update-status {
+  flex-wrap: wrap;
+}
+
+.settings-update-status .settings-card-left {
+  margin-right: auto;
+}
+
+.settings-update-status .settings-notice {
+  max-width: min(320px, 100%);
+  overflow-wrap: anywhere;
+}
+
 .settings-card-right {
   flex-shrink: 0;
   display: flex;

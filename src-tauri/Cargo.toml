@@ -1,6 +1,6 @@
 [package]
 name = "shellx"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 
 [lib]
@@ -16,6 +16,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
 tokio = { version = "1", features = ["full"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "rsa", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "2.1"

@@ -239,74 +239,95 @@ pub fn patch_app_settings(patch: serde_json::Value) -> Result<AppSettings, Strin
     Ok(merged)
 }
 
-fn parse_semver(v: &str) -> (u64, u64, u64) {
-    let cleaned = v.trim().trim_start_matches(['v', 'V']);
-    let mut parts = cleaned
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<u64>().unwrap_or(0));
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
+const RELEASE_API: &str = "https://api.github.com/repos/wangshuyu/shellx/releases/latest";
+const RELEASES: &str = "https://github.com/wangshuyu/shellx/releases";
 
-#[tauri::command]
-pub async fn check_for_updates(url_override: Option<String>) -> Result<UpdateCheckResult, String> {
-    let mut settings = load_settings();
-    let url = url_override
-        .unwrap_or_else(|| settings.update_url.clone())
-        .trim()
-        .to_string();
-    if url.is_empty() {
-        return Err("请先配置更新检查地址（支持 GitHub Releases API 或自定义 JSON）".to_string());
-    }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("更新地址必须以 http:// 或 https:// 开头".to_string());
-    }
-
-    let output = tokio::process::Command::new("curl.exe")
-        .args([
-            "-sSLf",
-            "--max-time",
-            "10",
-            "-H",
-            "User-Agent: ShellX-Updater",
+async fn fetch_update(url: &str, redirect_only: bool) -> Result<Vec<u8>, String> {
+    let mut cmd = tokio::process::Command::new("curl.exe");
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.args([
+        "-q",
+        "-fsS",
+        "--max-time",
+        "10",
+        "--user-agent",
+        "ShellX-Updater",
+        "--globoff",
+    ]);
+    if redirect_only {
+        cmd.args(["-o", "NUL", "-w", "%{redirect_url}"]);
+    } else {
+        cmd.args([
+            "-L",
+            "--proto",
+            "=http,https",
             "-H",
             "Accept: application/json",
-            &url,
-        ])
+        ]);
+    }
+    let output = cmd
+        .arg(url)
         .output()
         .await
         .map_err(|e| format!("发起更新请求失败: {e}"))?;
-
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "获取更新信息失败，请检查网络或地址".to_string()
-        } else {
-            format!("获取更新信息失败: {stderr}")
-        });
+        return Err(format!(
+            "获取更新信息失败: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
     }
+    Ok(output.stdout)
+}
 
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("解析更新响应 JSON 失败: {e}"))?;
+fn release_redirect(location: &str) -> Result<serde_json::Value, String> {
+    let tag = location
+        .strip_prefix(&format!("{RELEASES}/tag/"))
+        .ok_or("无法定位 ShellX 最新正式版，请稍后重试")?;
+    Ok(serde_json::json!({"tag_name": tag, "html_url": location}))
+}
 
-    let latest_version = json
+async fn latest_release(url: &str) -> Result<serde_json::Value, String> {
+    let url = if url.is_empty() { RELEASE_API } else { url };
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("更新地址必须以 http:// 或 https:// 开头".to_string());
+    }
+    match fetch_update(url, false).await {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("解析更新响应 JSON 失败: {e}"))
+        }
+        // GitHub's public API can be rate limited even when the release page is available.
+        Err(_) if url == RELEASE_API => {
+            let location = fetch_update(&format!("{RELEASES}/latest"), true).await?;
+            release_redirect(String::from_utf8_lossy(&location).trim())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn parse_release(
+    json: &serde_json::Value,
+    current: &semver::Version,
+) -> Result<UpdateCheckResult, String> {
+    let raw = json
         .get("version")
         .or_else(|| json.get("tag_name"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "更新响应中缺少 version 或 tag_name 字段".to_string())?
-        .trim()
-        .to_string();
-
-    let download_url = json
-        .get("url")
-        .or_else(|| json.get("downloadUrl"))
-        .or_else(|| json.get("html_url"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .ok_or("更新响应中缺少版本号")?
+        .trim();
+    let latest = semver::Version::parse(raw.strip_prefix(['v', 'V']).unwrap_or(raw))
+        .map_err(|_| "更新响应中的版本号无效")?;
+    if !latest.pre.is_empty() || json["prerelease"] == true || json["draft"] == true {
+        return Err("更新源未返回正式版".into());
+    }
+    let latest_version = latest.to_string();
+    let current_version = current.to_string();
+    let has_update = latest.cmp_precedence(current).is_gt();
+    let download_url = ["downloadUrl", "html_url", "url"]
+        .iter()
+        .filter_map(|key| json[*key].as_str())
+        .find(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(str::to_owned);
 
     let release_notes = json
         .get("notes")
@@ -314,19 +335,10 @@ pub async fn check_for_updates(url_override: Option<String>) -> Result<UpdateChe
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let has_update = parse_semver(&latest_version) > parse_semver(&current_version);
     let checked_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-
-    settings.last_update_check = checked_at;
-    let _ = save_settings_to_disk(&settings);
-    crate::logger::log_info(
-        "UPDATE",
-        &format!("检查更新完成: 当前 {current_version}, 最新 {latest_version}, 可更新={has_update}"),
-    );
 
     Ok(UpdateCheckResult {
         current_version,
@@ -336,6 +348,92 @@ pub async fn check_for_updates(url_override: Option<String>) -> Result<UpdateChe
         release_notes,
         checked_at,
     })
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: tauri::AppHandle,
+    url_override: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    let url = url_override.unwrap_or_else(|| load_settings().update_url);
+    let json = latest_release(url.trim()).await?;
+    let result = parse_release(&json, &app.package_info().version)?;
+    let mut settings = load_settings();
+    settings.last_update_check = result.checked_at;
+    save_settings_to_disk(&settings)?;
+    crate::logger::log_info(
+        "UPDATE",
+        &format!(
+            "检查更新完成: 当前 {}, 最新 {}",
+            result.current_version, result.latest_version
+        ),
+    );
+    Ok(result)
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+    use semver::Version;
+    use serde_json::json;
+
+    #[test]
+    fn github_release_uses_browser_link_and_numeric_versions() {
+        let release = json!({
+            "tag_name": "v0.10.0", "body": "Changes",
+            "url": "https://api.github.com/example",
+            "html_url": "https://github.com/example"
+        });
+        let result = parse_release(&release, &Version::new(0, 9, 9)).unwrap();
+        assert!(result.has_update);
+        assert_eq!(result.latest_version, "0.10.0");
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://github.com/example")
+        );
+        assert_eq!(result.release_notes.as_deref(), Some("Changes"));
+    }
+
+    #[test]
+    fn fallback_checks_repository_and_ignores_installed_version() {
+        assert!(release_redirect("https://example.org/releases/tag/v1.0.0").is_err());
+        let release = release_redirect(&format!("{RELEASES}/tag/v0.1.0")).unwrap();
+        assert!(
+            !parse_release(&release, &Version::new(0, 1, 0))
+                .unwrap()
+                .has_update
+        );
+    }
+
+    #[test]
+    fn custom_feed_and_invalid_releases() {
+        let current = Version::new(1, 0, 0);
+        let old = json!({"version":"0.9.0","url":"https://example.org/download"});
+        let result = parse_release(&old, &current).unwrap();
+        assert!(!result.has_update);
+        assert_eq!(
+            result.download_url.as_deref(),
+            Some("https://example.org/download")
+        );
+        for invalid in [
+            json!({"tag_name":"invalid"}),
+            json!({"tag_name":"v2.0.0-beta"}),
+            json!({"tag_name":"v2.0.0","prerelease":true}),
+            json!({"tag_name":"v2.0.0","draft":true}),
+        ] {
+            assert!(parse_release(&invalid, &current).is_err());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires GitHub connectivity"]
+    async fn live_default_feed() {
+        let release = latest_release("").await.unwrap();
+        let result = parse_release(&release, &Version::new(0, 0, 0)).unwrap();
+        assert!(result.has_update);
+        assert!(result.download_url.unwrap().starts_with(RELEASES));
+        println!("Latest ShellX version: {}", result.latest_version);
+    }
 }
 
 #[tauri::command]

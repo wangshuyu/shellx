@@ -44,7 +44,7 @@
 - **Desktop Ergonomics**
   - **System tray** integration (closing the window minimizes to tray; quick access to show window, settings, or quit).
   - Built-in **logging** with configurable retention days and one-click log cleanup.
-  - Configurable **update checker** supporting GitHub Releases API or custom JSON endpoints.
+  - Checks for stable ShellX releases on GitHub at startup every 7 days by default. Open **Settings → Updates** to check manually, adjust the interval, or set a custom JSON endpoint. Download new versions from the release page.
 
 ---
 

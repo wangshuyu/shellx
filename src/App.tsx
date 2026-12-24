@@ -209,7 +209,8 @@ export default function App() {
   const [managerTabOpen, setManagerTabOpen] = useState(false);
   const [settingsTabOpen, setSettingsTabOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsTab>("general");
-  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const availableUpdate = updateResult?.hasUpdate ? updateResult : null;
 
   const [locked, setLocked] = useState<boolean | null>(null);
   const [unlockPw, setUnlockPw] = useState("");
@@ -384,15 +385,13 @@ export default function App() {
         }
         window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: cfg }));
 
-        if (!cfg.autoCheckUpdate || !cfg.updateUrl.trim()) return;
+        if (!cfg.autoCheckUpdate) return;
         const nowSec = Math.floor(Date.now() / 1000);
         const intervalSec = Math.max(1, cfg.updateCheckIntervalDays) * 86400;
         if (nowSec - cfg.lastUpdateCheck < intervalSec) return;
         api
           .checkForUpdates()
-          .then((res) => {
-            if (res.hasUpdate) setAvailableUpdate(res);
-          })
+          .then(setUpdateResult)
           .catch(() => {});
       })
       .catch(() => setBackupChanges(null));
@@ -1343,8 +1342,8 @@ export default function App() {
           visible={isSettingsActive}
           activeCategory={settingsCategory}
           onCategoryChange={setSettingsCategory}
-          initialUpdateResult={availableUpdate}
-          onUpdateFound={(res) => setAvailableUpdate(res)}
+          updateResult={updateResult}
+          onUpdateChecked={setUpdateResult}
           showOnStartup={showOnStartup}
           onToggleShowOnStartup={handleToggleShowOnStartup}
         />

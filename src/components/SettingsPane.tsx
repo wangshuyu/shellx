@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   ArrowLeftRight,
   CalendarClock,
@@ -45,8 +46,8 @@ interface Props {
   visible: boolean;
   activeCategory: SettingsTab;
   onCategoryChange: (tab: SettingsTab) => void;
-  initialUpdateResult?: UpdateCheckResult | null;
-  onUpdateFound?: (res: UpdateCheckResult) => void;
+  updateResult: UpdateCheckResult | null;
+  onUpdateChecked: (res: UpdateCheckResult) => void;
   showOnStartup: boolean;
   onToggleShowOnStartup: (val: boolean) => void;
 }
@@ -104,8 +105,8 @@ export function SettingsPane({
   visible,
   activeCategory,
   onCategoryChange,
-  initialUpdateResult = null,
-  onUpdateFound,
+  updateResult,
+  onUpdateChecked,
   showOnStartup,
   onToggleShowOnStartup,
 }: Props) {
@@ -152,7 +153,10 @@ export function SettingsPane({
 
   // Update state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult);
+  const [appVersion, setAppVersion] = useState<string>();
+  useEffect(() => {
+    getVersion().then(setAppVersion).catch(() => {});
+  }, []);
   const [editorPath, setEditorPath] = useState(() => localStorage.getItem("shellx.editor") || "");
 
   const handleChooseEditor = async () => {
@@ -187,7 +191,6 @@ export function SettingsPane({
     setCurrentPw("");
     setNewPw("");
     setConfirmPw("");
-    if (initialUpdateResult) setUpdateResult(initialUpdateResult);
 
     api
       .getAppSettings()
@@ -200,7 +203,7 @@ export function SettingsPane({
       .catch(() => {});
     api.masterPasswordStatus().then((s) => setMasterEnabled(s.enabled)).catch(() => {});
     refreshLogs();
-  }, [visible, initialUpdateResult]);
+  }, [visible]);
 
   const [restoring, setRestoring] = useState(false);
   const excludedGroups = [
@@ -375,14 +378,9 @@ export function SettingsPane({
         updateUrl: settings.updateUrl,
       });
       const res = await api.checkForUpdates(settings.updateUrl);
-      setUpdateResult(res);
+      onUpdateChecked(res);
       setSettings((prev) => ({ ...prev, lastUpdateCheck: res.checkedAt }));
-      if (res.hasUpdate) {
-        onUpdateFound?.(res);
-        setNotice({ kind: "ok", text: `发现新版本 v${res.latestVersion}` });
-      } else {
-        setNotice({ kind: "ok", text: `当前已是最新版本 (v${res.currentVersion})` });
-      }
+      setNotice(null);
     } catch (e) {
       setNotice({ kind: "err", text: String(e) });
     } finally {
@@ -417,7 +415,7 @@ export function SettingsPane({
 
       <section className="settings-content">
         <div className="settings-content-inner">
-          {notice && (
+          {notice && activeCategory !== "update" && (
             <div className={`settings-notice ${notice.kind}`}>{notice.text}</div>
           )}
 
@@ -1078,23 +1076,28 @@ export function SettingsPane({
             <>
               <h2 className="settings-section-title">更新</h2>
 
-              <div className="settings-card">
+              <div className="settings-card settings-update-status">
                 <div className="settings-card-left">
                   <div className="settings-card-icon">
                     <Download size={16} />
                   </div>
                   <div className="settings-card-info">
                     <div className="settings-card-title">
-                      {updateResult?.hasUpdate
-                        ? `发现新版本 v${updateResult.latestVersion}`
-                        : "版本状态"}
+                      版本状态
                     </div>
                     <div className="settings-card-desc">
-                      当前版本 v{updateResult?.currentVersion ?? "0.1.0"} · 上次检查：
+                      当前版本 {updateResult || appVersion ? `v${updateResult?.currentVersion ?? appVersion}` : "—"} · 上次检查：
                       {formatDateTime(updateResult?.checkedAt || settings.lastUpdateCheck)}
                     </div>
                   </div>
                 </div>
+                {!checkingUpdate && (notice || updateResult) && (
+                  <div className={`settings-notice ${notice?.kind ?? "ok"}`} role="status">
+                    {notice?.text ?? (updateResult?.hasUpdate
+                      ? `发现新版本 v${updateResult.latestVersion}`
+                      : "已是最新版本")}
+                  </div>
+                )}
                 <div className="settings-card-right">
                   <div className="settings-btn-group">
                     <button
@@ -1108,7 +1111,7 @@ export function SettingsPane({
                     {updateResult?.hasUpdate && updateResult.downloadUrl && (
                       <button
                         className="btn btn-primary"
-                        onClick={() => api.openExternalUrl(updateResult.downloadUrl!).catch(() => {})}
+                        onClick={() => api.openExternalUrl(updateResult.downloadUrl!).catch((e) => setNotice({ kind: "err", text: String(e) }))}
                       >
                         <ExternalLink size={13} />
                         前往下载
@@ -1177,9 +1180,9 @@ export function SettingsPane({
                     <Globe size={16} />
                   </div>
                   <div className="settings-card-info">
-                    <div className="settings-card-title">更新检查地址</div>
+                    <div className="settings-card-title">自定义更新地址（可选）</div>
                     <div className="settings-card-desc">
-                      支持 GitHub Releases API 或自定义 JSON 接口地址。
+                      留空时检查 ShellX 在 GitHub Releases 上发布的最新正式版。
                     </div>
                   </div>
                 </div>
@@ -1189,7 +1192,7 @@ export function SettingsPane({
                     value={settings.updateUrl}
                     onChange={(e) => setSettings({ ...settings, updateUrl: e.target.value })}
                     onBlur={() => handleSaveSettings(settings)}
-                    placeholder="https://api.github.com/repos/<owner>/<repo>/releases/latest"
+                    placeholder="默认使用 wangshuyu/shellx"
                   />
                 </div>
               </div>
