@@ -1,5 +1,6 @@
 import type { SessionDrop } from "./sessionFolders";
 import { invoke } from "./diagnostics.ts";
+import { Channel } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   DeviceCodeInfo,
@@ -47,6 +48,11 @@ export const api = {
   patchAppSettings: (patch: Partial<AppSettings>) => invoke<AppSettings>("patch_app_settings", { patch }),
   checkForUpdates: (urlOverride?: string) =>
     invoke<UpdateCheckResult>("check_for_updates", { urlOverride: urlOverride ?? null }),
+  installUpdate: (version: string, onProgress: (message: string) => void) => {
+    const progress = new Channel<string>();
+    progress.onmessage = onProgress;
+    return invoke<void>("install_update", { version, progress });
+  },
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   openAppDir: () => invoke<void>("open_app_dir"),
 

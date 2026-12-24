@@ -39,6 +39,26 @@ jobs:
           Copy-Item (Resolve-Path src-tauri/target/release/bundle/nsis/*.exe).Path installers
           Copy-Item (Resolve-Path src-tauri/target/release/bundle/msi/*.msi).Path installers
 
+      - name: Sign Windows updates
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw "Missing updater signing key (GitHub Secret TAURI_SIGNING_PRIVATE_KEY)" }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          foreach ($file in (Get-ChildItem installers -File)) {
+            npm run tauri -- signer sign --app-version $version $file.FullName
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          node .github/scripts/update-manifest.mjs installers
+
+      - name: Verify signed installers with the embedded public key
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          $env:SHELLX_INSTALLERS = (Resolve-Path installers).Path
+          cargo test --manifest-path src-tauri/Cargo.toml --release --lib verify_release_assets -- --ignored
+
       - uses: actions/upload-artifact@v4
         with:
           name: ShellX-Windows-x64
@@ -60,6 +80,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" installers/*.exe installers/*.msi \
+          gh release create "$GITHUB_REF_NAME" installers/*.exe installers/*.msi installers/latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "ShellX $GITHUB_REF_NAME"

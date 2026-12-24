@@ -44,7 +44,7 @@
 - **Desktop Ergonomics**
   - **System tray** integration (closing the window minimizes to tray; quick access to show window, settings, or quit).
   - Built-in **logging** with configurable retention days and one-click log cleanup.
-  - Checks for stable ShellX releases on GitHub at startup every 7 days by default. Open **Settings → Updates** to check manually, adjust the interval, or set a custom JSON endpoint. Download new versions from the release page.
+  - Checks for stable GitHub releases at startup every 7 days by default. In **Settings → Updates**, confirm **Update now** to download, verify, install and restart on Windows. Save your work and finish transfers first. Custom JSON feeds support manual downloads only.
 
 ---
 
@@ -129,7 +129,9 @@ Bundled artifacts will be generated under `src-tauri/target/release/bundle/`.
 
 Push to `main` or run [Package ShellX](https://github.com/wangshuyu/shellx/actions/workflows/release.yml) manually to download Windows x64 EXE and MSI installers from the run's Artifacts section.
 
-To publish both installers with generated release notes, push a stable tag matching the version in `src-tauri/tauri.conf.json`. For example, for version 0.1.0 run these commands at the release commit.
+The updater signing public key is embedded in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`), and the matching private key is stored silently in the repository Actions secret `TAURI_SIGNING_PRIVATE_KEY` (with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Reuse the same key pair for future releases.
+
+Align the Tauri, Cargo and npm versions and push a matching stable tag. GitHub Actions signs and verifies both Windows installers against the embedded public key and publishes them with `latest.json`. Users on v0.1.1 and earlier must upgrade manually once.
 
 ```bash
 git tag v0.1.0

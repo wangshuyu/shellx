@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import {
   ArrowLeftRight,
@@ -153,6 +153,7 @@ export function SettingsPane({
 
   // Update state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installProgress, setInstallProgress] = useState("");
   const [appVersion, setAppVersion] = useState<string>();
   useEffect(() => {
     getVersion().then(setAppVersion).catch(() => {});
@@ -365,6 +366,26 @@ export function SettingsPane({
       setNotice({ kind: "ok", text: "已取消主控密码保护" });
     } catch (e) {
       setNotice({ kind: "err", text: String(e) });
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateResult?.canInstall || installProgress || checkingUpdate) return;
+    const version = updateResult.latestVersion;
+    setInstallProgress("等待确认");
+    try {
+      const confirmed = await ask(
+        `下载安装 v${version} 后，ShellX 将自动重启并断开所有连接。请先保存工作，等文件传输完成后再继续。`,
+        { title: "更新 ShellX", kind: "warning", okLabel: "下载并安装", cancelLabel: "取消" },
+      );
+      if (!confirmed) return;
+      setNotice(null);
+      setInstallProgress("正在获取安装包");
+      await api.installUpdate(version, setInstallProgress);
+    } catch (error) {
+      setNotice({ kind: "err", text: String(error) });
+    } finally {
+      setInstallProgress("");
     }
   };
 
@@ -1092,8 +1113,8 @@ export function SettingsPane({
                   </div>
                 </div>
                 {!checkingUpdate && (notice || updateResult) && (
-                  <div className={`settings-notice ${notice?.kind ?? "ok"}`} role="status">
-                    {notice?.text ?? (updateResult?.hasUpdate
+                  <div className={`settings-notice ${installProgress ? "ok" : notice?.kind ?? "ok"}`} role="status">
+                    {installProgress || notice?.text || (updateResult?.hasUpdate
                       ? `发现新版本 v${updateResult.latestVersion}`
                       : "已是最新版本")}
                   </div>
@@ -1103,18 +1124,28 @@ export function SettingsPane({
                     <button
                       className="btn"
                       onClick={handleCheckUpdate}
-                      disabled={checkingUpdate}
+                      disabled={checkingUpdate || !!installProgress}
                     >
                       <RefreshCw size={13} className={checkingUpdate ? "spin" : ""} />
                       {checkingUpdate ? "检查中..." : "检查更新"}
                     </button>
-                    {updateResult?.hasUpdate && updateResult.downloadUrl && (
+                    {updateResult?.canInstall && (
                       <button
                         className="btn btn-primary"
+                        onClick={handleInstallUpdate}
+                        disabled={checkingUpdate || !!installProgress}
+                      >
+                        <Download size={13} />
+                        {installProgress ? "更新中…" : "立即更新"}
+                      </button>
+                    )}
+                    {updateResult?.hasUpdate && updateResult.downloadUrl && !installProgress && (
+                      <button
+                        className="btn"
                         onClick={() => api.openExternalUrl(updateResult.downloadUrl!).catch((e) => setNotice({ kind: "err", text: String(e) }))}
                       >
                         <ExternalLink size={13} />
-                        前往下载
+                        手动下载
                       </button>
                     )}
                   </div>

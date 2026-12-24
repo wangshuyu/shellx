@@ -108,6 +108,7 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
+  canInstall: boolean;
   downloadUrl?: string;
   releaseNotes?: string;
   checkedAt: number;

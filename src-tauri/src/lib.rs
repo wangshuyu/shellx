@@ -1,4 +1,5 @@
 mod transfer;
+mod updater;
 mod ftp;
 mod github;
 mod logger;
@@ -32,6 +33,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .manage(FtpState::default())
         .manage(MasterKeyState::default())
@@ -99,6 +101,7 @@ pub fn run() {
             settings::save_app_settings,
             settings::patch_app_settings,
             settings::check_for_updates,
+            updater::install_update,
             settings::open_external_url,
             settings::open_app_dir,
             github::github_status,

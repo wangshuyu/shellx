@@ -141,6 +141,7 @@ pub struct UpdateCheckResult {
     pub current_version: String,
     pub latest_version: String,
     pub has_update: bool,
+    pub can_install: bool,
     pub download_url: Option<String>,
     pub release_notes: Option<String>,
     pub checked_at: u64,
@@ -344,6 +345,7 @@ fn parse_release(
         current_version,
         latest_version,
         has_update,
+        can_install: false,
         download_url,
         release_notes,
         checked_at,
@@ -357,7 +359,10 @@ pub async fn check_for_updates(
 ) -> Result<UpdateCheckResult, String> {
     let url = url_override.unwrap_or_else(|| load_settings().update_url);
     let json = latest_release(url.trim()).await?;
-    let result = parse_release(&json, &app.package_info().version)?;
+    let mut result = parse_release(&json, &app.package_info().version)?;
+    result.can_install = result.has_update
+        && cfg!(all(windows, target_arch = "x86_64"))
+        && matches!(url.trim(), "" | RELEASE_API);
     let mut settings = load_settings();
     settings.last_update_check = result.checked_at;
     save_settings_to_disk(&settings)?;

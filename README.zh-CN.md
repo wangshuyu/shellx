@@ -43,7 +43,7 @@
 - **桌面端体验**
   - **系统托盘**驻留：关闭窗口时自动隐藏至托盘，托盘菜单支持快速显示主窗口、打开设置或彻底退出。
   - 内置 **运行日志** 管理，支持按保留天数自动清理旧日志与一键清空。
-  - 默认每隔 7 天在启动时检查 ShellX 的 GitHub 正式版。可在「设置 → 更新」手动检查、调整间隔或指定自定义 JSON 地址。发现新版本后可前往发布页下载安装包。
+  - 默认每隔 7 天在启动时检查 GitHub 正式版。在「设置 → 更新」点击「立即更新」并确认后，ShellX 会下载对应的 Windows 安装包，验证签名和版本，安装并重启。请先保存工作并等待传输完成。自定义 JSON 更新源仅支持手动下载。
 
 ---
 
@@ -128,7 +128,9 @@ npm run tauri build
 
 推送到 `main` 或手动运行 [Package ShellX](https://github.com/wangshuyu/shellx/actions/workflows/release.yml) 后，可在该次运行的 Artifacts 中下载 Windows x64 的 EXE 和 MSI 安装包。
 
-正式发布前，确认 `src-tauri/tauri.conf.json` 中的版本号与待发布版本一致。在对应提交上执行以下命令（以 0.1.0 为例）。构建成功后，GitHub Actions 会公开发布两个安装包并自动生成发行说明。
+自动更新签名公钥已内置在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 中，对应的私钥静默托管在仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY`（可选口令 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），本地无需保管私钥文件。后续版本沿用同一密钥。
+
+正式发布前，同步 Tauri、Cargo 和 npm 版本号，在对应提交上推送版本标签。GitHub Actions 会对 EXE 和 MSI 签名并用内嵌公钥验签，发布两个安装包和包含签名的 `latest.json`。v0.1.1 及之前的用户需要先手动安装支持自动更新的版本。
 
 ```bash
 git tag v0.1.0
