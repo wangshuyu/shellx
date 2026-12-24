@@ -5,6 +5,7 @@ import type {
   DeviceCodeInfo,
   DevicePollResult,
   DirListing,
+  GitHubBackupCheck,
   GitHubBackupResult,
   QuickCommand,
   GitHubRestoreResult,
@@ -54,6 +55,7 @@ export const api = {
   githubPollDeviceFlow: (deviceCode: string) =>
     invoke<DevicePollResult>("github_poll_device_flow", { deviceCode }),
   githubLogout: () => invoke<void>("github_logout"),
+  githubCheckBackup: () => invoke<GitHubBackupCheck>("github_check_backup"),
   githubBackupSessions: (customGroups: string[], commands?: QuickCommand[]) =>
     invoke<GitHubBackupResult>("github_backup_sessions", { customGroups, commands }),
   githubRestoreSessions: () => invoke<GitHubRestoreResult>("github_restore_sessions"),

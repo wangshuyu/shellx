@@ -23,7 +23,7 @@ fn default_mode() -> String {
     "shell".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfig {
     pub id: String,
@@ -66,7 +66,7 @@ pub struct MasterKeyState {
     pub key: Mutex<Option<[u8; 32]>>,
 }
 
-fn sessions_file_path() -> Result<PathBuf, String> {
+pub(crate) fn sessions_file_path() -> Result<PathBuf, String> {
     Ok(app_config_dir()?.join("sessions.json"))
 }
 
@@ -481,6 +481,7 @@ pub fn change_group(
         new_name.as_deref().map(str::trim),
     )?;
     settings.backup_dirty = true;
+    settings.groups_updated_at = chrono::Utc::now().timestamp() as u64;
     if moved {
         save_raw_sessions(&sessions)?;
     }

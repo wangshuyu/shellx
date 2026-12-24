@@ -12,11 +12,12 @@ import {
   User,
 } from "lucide-react";
 import { api } from "../api";
-import type { DeviceCodeInfo, GitHubStatus, SessionConfig } from "../types";
+import { compareBackup } from "../backupComparison";
+import type { DeviceCodeInfo, GitHubBackupCheck, GitHubStatus, SessionConfig } from "../types";
 
 interface Props {
   customGroups: string[];
-  hasUnsyncedChanges: boolean;
+  backupChanges: { changedAt?: number } | null;
   onBackedUp: () => void;
   onRestored: (sessions: SessionConfig[], customGroups: string[]) => void;
 }
@@ -25,17 +26,19 @@ function formatBackupTime(unixSec?: number): string {
   if (!unixSec) return "尚未备份";
   const d = new Date(unixSec * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function GitHubAccountWidget({
   customGroups,
-  hasUnsyncedChanges,
+  backupChanges,
   onBackedUp,
   onRestored,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<GitHubStatus>({ loggedIn: false });
+  const [check, setCheck] = useState<GitHubBackupCheck | null>();
+  const [showHint, setShowHint] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState<DeviceCodeInfo | null>(null);
   const [codeState, setCodeState] = useState<"ready" | "copied" | "manual">("ready");
@@ -70,7 +73,31 @@ export function GitHubAccountWidget({
   }, []);
 
   useEffect(() => {
+    setCheck(undefined);
+    setShowHint(false);
+    if (!status.loggedIn) return;
+    let active = true;
+    api.githubCheckBackup().then((result) => {
+      if (!active) return;
+      setCheck(result);
+      setShowHint(!result.identical && result.cloudAt != null);
+    }).catch((err) => {
+      if (!active) return;
+      setCheck(null);
+      if (String(err).startsWith("GITHUB_AUTH_REQUIRED:")) handleSyncError(err);
+    });
+    return () => { active = false; };
+  }, [status.loggedIn, status.login]);
+
+  useEffect(() => {
+    if (!showHint) return;
+    const timeout = window.setTimeout(() => setShowHint(false), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [showHint]);
+
+  useEffect(() => {
     if (!open) return;
+    setShowHint(false);
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -165,12 +192,19 @@ export function GitHubAccountWidget({
 
   const [includeCommands, setIncludeCommands] = useState(false);
 
+  const markSynced = (account: GitHubStatus, localEmpty: boolean) => {
+    setStatus(account);
+    const time = account.lastBackupAt ?? null;
+    setCheck({ gistId: account.gistId ?? null, cloudAt: time, localAt: time, localEmpty, identical: true });
+    setShowHint(false);
+  };
+
   const handleBackup = async () => {
     setNotice(null);
     setBusy(true);
     try {
       const res = await api.githubBackupSessions(customGroups, includeCommands ? readCommands() : undefined);
-      setStatus(res.account);
+      markSynced(res.account, !res.sessionCount && !customGroups.length);
       onBackedUp();
       setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话到私有 Gist` });
     } catch (err) {
@@ -194,13 +228,13 @@ export function GitHubAccountWidget({
     try {
       const res = await api.githubRestoreSessions();
       onRestored(res.sessions, res.customGroups);
+      markSynced(res.account, !res.sessions.length && !res.customGroups.length);
       if (res.commands && await ask("同时用云端的快捷命令覆盖本机命令吗？恢复后请先核对内容再执行。", {
         title: "恢复快捷命令", okLabel: "恢复命令", cancelLabel: "保留本机命令",
       })) {
         localStorage.setItem("shellx.commands", JSON.stringify(res.commands));
         window.dispatchEvent(new Event("shellx:commands-changed"));
       }
-      api.githubStatus().then(setStatus).catch(console.error);
       setNotice({ kind: "ok", text: `已恢复 ${res.sessions.length} 个会话` });
     } catch (err) {
       handleSyncError(err);
@@ -231,24 +265,33 @@ export function GitHubAccountWidget({
     }
   };
 
+  const comparison = check && compareBackup(check, status.lastBackupAt, backupChanges);
+  const checking = check === undefined;
+  const label = comparison?.label ?? (checking ? "正在检查云备份…" : "暂时无法检查云备份");
+  const unsynced = backupChanges && (!check?.identical || backupChanges.changedAt != null);
+  const needsAttention = comparison?.differs || unsynced;
+  const gistId = check ? check.gistId : status.gistId;
   let backupGistUrl: string | null = null;
-  if (status.gistId) {
+  if (gistId) {
     backupGistUrl = status.login
-      ? `https://gist.github.com/${status.login}/${status.gistId}`
-      : `https://gist.github.com/${status.gistId}`;
+      ? `https://gist.github.com/${status.login}/${gistId}`
+      : `https://gist.github.com/${gistId}`;
   } else if (status.login) {
     backupGistUrl = `https://gist.github.com/${status.login}`;
   }
 
   let avatarTitle = "登录 GitHub 以启用云会话备份";
   if (status.loggedIn) {
-    avatarTitle = hasUnsyncedChanges
-      ? `GitHub: @${status.login}（有未备份的本地变更）`
-      : `GitHub: @${status.login}`;
+    avatarTitle = `GitHub: @${status.login}（${label}）`;
   }
 
   return (
     <div ref={rootRef} className="gh-account-anchor">
+      {status.loggedIn && !open && showHint && comparison?.differs && (
+        <button className="gh-backup-hint" onClick={() => setOpen(true)}>
+          {comparison.bothChanged ? "两边都有改动，" : "会话备份 · "}{label}
+        </button>
+      )}
       {open && (
         <div className="gh-popover">
           {status.loggedIn ? (
@@ -268,10 +311,17 @@ export function GitHubAccountWidget({
               </div>
 
               <div className="gh-backup-meta">
-                <div className="gh-backup-row">
-                  <span>上次云备份：{formatBackupTime(status.lastBackupAt)}</span>
-                  {hasUnsyncedChanges && <span className="gh-dirty-badge">未同步</span>}
+                <div className="gh-backup-row" role="status">
+                  <strong>{label}</strong>
+                  {unsynced && <span className="gh-dirty-badge">本地未备份</span>}
                 </div>
+                {comparison?.bothChanged && <span>两边都有改动，备份或恢复会覆盖另一边。</span>}
+                {check && (
+                  <>
+                    <span>本地版本：{comparison?.localAt ? formatBackupTime(comparison.localAt) : "无时间记录"}</span>
+                    <span>云端备份：{formatBackupTime(check.cloudAt ?? undefined)}</span>
+                  </>
+                )}
                 {backupGistUrl && (
                   <button
                     className="gh-gist-link"
@@ -279,7 +329,7 @@ export function GitHubAccountWidget({
                     onClick={() => api.openExternalUrl(backupGistUrl).catch(console.error)}
                   >
                     <span className="gh-gist-url">
-                      {status.gistId ? backupGistUrl : `查看我的 Gist（尚未生成备份）`}
+                      {gistId ? backupGistUrl : "查看我的 Gist"}
                     </span>
                     <ExternalLink size={12} />
                   </button>
@@ -291,11 +341,11 @@ export function GitHubAccountWidget({
                 包含快捷命令（明文，请勿包含密码）
               </label>
               <div className="gh-actions">
-                <button className="btn btn-primary gh-full-btn" disabled={busy || loggingOut} onClick={handleBackup}>
+                <button className="btn btn-primary gh-full-btn" disabled={checking || busy || loggingOut} onClick={handleBackup}>
                   <CloudUpload size={14} />
                   {busy ? "同步中..." : "立即备份到云端"}
                 </button>
-                <button className="btn gh-full-btn" disabled={busy || loggingOut} onClick={handleRestore}>
+                <button className="btn gh-full-btn" disabled={checking || busy || loggingOut} onClick={handleRestore}>
                   <CloudDownload size={14} />
                   从云端恢复
                 </button>
@@ -395,7 +445,7 @@ export function GitHubAccountWidget({
           <User size={18} />
         )}
         {status.loggedIn && (
-          <span className={`gh-online-dot ${hasUnsyncedChanges ? "dirty" : ""}`} />
+          <span className={`gh-online-dot ${needsAttention ? "dirty" : ""}`} />
         )}
       </button>
     </div>

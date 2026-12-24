@@ -172,7 +172,7 @@ export default function App() {
     return () => { unlisten?.(); };
   }, []);
   const [customGroups, setCustomGroups] = useState<string[]>([]);
-  const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
+  const [backupChanges, setBackupChanges] = useState<{ changedAt?: number } | null>();
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const menuTab = tabMenu && tabs.find((tab) => tab.tabId === tabMenu.tabId);
@@ -211,7 +211,7 @@ export default function App() {
   const [settingsCategory, setSettingsCategory] = useState<SettingsTab>("general");
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
 
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState<boolean | null>(null);
   const [unlockPw, setUnlockPw] = useState("");
   const [unlockError, setUnlockError] = useState<string | null>(null);
 
@@ -352,10 +352,12 @@ export default function App() {
         if (status.enabled && !status.unlocked) {
           setLocked(true);
         } else {
+          setLocked(false);
           api.listSessions().then(setSessions).catch(console.error);
         }
       })
       .catch(() => {
+        setLocked(false);
         api.listSessions().then(setSessions).catch(console.error);
       });
 
@@ -373,7 +375,7 @@ export default function App() {
           }
         }
         setCustomGroups(cfg.customGroups.map((g) => g.trim()).filter(Boolean));
-        setHasUnsyncedChanges(cfg.backupDirty);
+        setBackupChanges(cfg.backupDirty ? {} : null);
         setSidebarWidth(cfg.sidebarWidth);
         setShowOnStartup(cfg.showManagerOnStartup);
         if (cfg.showManagerOnStartup) {
@@ -393,7 +395,7 @@ export default function App() {
           })
           .catch(() => {});
       })
-      .catch(() => {});
+      .catch(() => setBackupChanges(null));
 
     let unlistenSettings: (() => void) | undefined;
     listen("app:open-settings", () => {
@@ -439,19 +441,19 @@ export default function App() {
   }, [sessions, customGroups]);
 
   const markBackupDirty = useCallback(() => {
-    setHasUnsyncedChanges(true);
+    setBackupChanges({ changedAt: Math.floor(Date.now() / 1000) });
     api.patchAppSettings({ backupDirty: true }).catch(console.error);
   }, []);
 
   const clearBackupDirty = useCallback(() => {
-    setHasUnsyncedChanges(false);
+    setBackupChanges(null);
     api.patchAppSettings({ backupDirty: false }).catch(console.error);
   }, []);
 
   const handleGroupChange = async (oldName: string | null, newName: string | null) => {
     const groups = await api.changeGroup(oldName, newName);
     setCustomGroups(groups);
-    setHasUnsyncedChanges(true);
+    setBackupChanges({ changedAt: Math.floor(Date.now() / 1000) });
     if (oldName) {
       const move = (s: SessionConfig) =>
         s.group.trim() === oldName ? { ...s, group: newName ?? DEFAULT_GROUP } : s;
@@ -482,7 +484,7 @@ export default function App() {
     setSessions(restoredSessions);
     const cleaned = restoredGroups.map((g) => g.trim()).filter(Boolean);
     setCustomGroups(cleaned);
-    setHasUnsyncedChanges(false);
+    setBackupChanges(null);
     api.patchAppSettings({ customGroups: cleaned, backupDirty: false }).catch(console.error);
   };
 
@@ -944,10 +946,10 @@ export default function App() {
           </div>
 
           <div className="activity-bar-bottom">
-            {!locked && (
+            {locked === false && backupChanges !== undefined && (
               <GitHubAccountWidget
                 customGroups={customGroups}
-                hasUnsyncedChanges={hasUnsyncedChanges}
+                backupChanges={backupChanges}
                 onBackedUp={clearBackupDirty}
                 onRestored={handleGitHubRestored}
               />

@@ -102,6 +102,7 @@ pub fn run() {
             github::github_start_device_flow,
             github::github_poll_device_flow,
             github::github_logout,
+            github::github_check_backup,
             github::github_backup_sessions,
             github::github_restore_sessions,
             logger::get_log_info,

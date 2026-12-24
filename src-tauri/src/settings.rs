@@ -87,6 +87,8 @@ pub struct AppSettings {
     pub custom_groups: Vec<String>,
     #[serde(default)]
     pub backup_dirty: bool,
+    #[serde(default)]
+    pub groups_updated_at: u64,
     #[serde(default = "default_terminal_theme")]
     pub terminal_theme: String,
     #[serde(default = "default_terminal_font_size")]
@@ -122,6 +124,7 @@ impl Default for AppSettings {
             show_manager_on_startup: false,
             custom_groups: Vec::new(),
             backup_dirty: false,
+            groups_updated_at: 0,
             terminal_theme: default_terminal_theme(),
             terminal_font_size: default_terminal_font_size(),
             terminal_line_height: default_terminal_line_height(),

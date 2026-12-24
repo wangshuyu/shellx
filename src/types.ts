@@ -136,6 +136,14 @@ export interface DevicePollResult {
   account?: GitHubStatus;
 }
 
+export interface GitHubBackupCheck {
+  gistId: string | null;
+  cloudAt: number | null;
+  localAt: number | null;
+  localEmpty: boolean;
+  identical: boolean;
+}
+
 export interface GitHubBackupResult {
   account: GitHubStatus;
   sessionCount: number;
@@ -154,6 +162,7 @@ export interface XshellScanResult {
 }
 
 export interface GitHubRestoreResult {
+  account: GitHubStatus;
   commands?: QuickCommand[] | null;
   sessions: SessionConfig[];
   customGroups: string[];

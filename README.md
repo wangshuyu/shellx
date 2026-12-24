@@ -35,6 +35,7 @@
 - **Security & Master Password**
   - Optional **Master Password** protection using **PBKDF2-HMAC-SHA256** (100,000 iterations) and **AES-256-GCM** (`ring`) to encrypt stored session passwords and private key passphrases on disk.
 - **GitHub Cloud Backup**
+  - When signed in, ShellX compares local sessions and custom groups with the cloud backup at startup, after unlocking if needed. If they differ, a hint beside the GitHub avatar shows which copy is newer. Click the avatar to see both timestamps. The check excludes optional quick commands and never uploads or restores data.
   - Sign in with **GitHub OAuth Device Flow** on each computer using the same account. Startup, backup, and restore share a renewal interval. ShellX requests renewal more than six hours after sign-in or the last renewal attempt. A 401 response can still trigger one refresh and retry.
   - After upgrading from a version without automatic renewal, sign in again once per device. Windows protects both tokens with DPAPI. Do not copy `github_auth.json` between machines.
   - Computers share a single Gist. Back up local changes before restoring on another device. Backup and restore overwrite the destination without merging.

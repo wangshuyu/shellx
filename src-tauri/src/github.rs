@@ -1,6 +1,7 @@
-use crate::settings::app_config_dir;
+use crate::settings::{app_config_dir, load_settings};
 use crate::store::{
-    list_sessions, load_raw_sessions, save_raw_sessions, MasterKeyState, SessionConfig,
+    list_sessions, load_raw_sessions, save_raw_sessions, sessions_file_path, MasterKeyState,
+    SessionConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -162,6 +163,7 @@ pub struct QuickCommand {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubRestoreResult {
+    pub account: GitHubStatus,
     pub commands: Option<Vec<QuickCommand>>,
     pub sessions: Vec<SessionConfig>,
     pub custom_groups: Vec<String>,
@@ -735,22 +737,25 @@ pub async fn github_backup_sessions(
     })
 }
 
-#[tauri::command]
-pub async fn github_restore_sessions(
-    state: State<'_, MasterKeyState>,
-) -> Result<GitHubRestoreResult, String> {
-    let _guard = AUTH_LOCK.lock().await;
-    let mut auth = load_auth().ok_or_else(|| AUTH_REQUIRED.to_string())?;
-    let mut target_id = auth.gist_id.clone();
-    if target_id.is_none() {
-        target_id = find_backup_gist_id(&mut auth).await?;
-    }
-    let Some(gist_id) = target_id else {
-        return Err("未在 GitHub 找到 ShellX 云备份记录".to_string());
+async fn read_backup(
+    auth: &mut StoredGitHubAuth,
+) -> Result<Option<(String, BackupPayload)>, String> {
+    // Another device may have replaced a deleted Gist. Rediscover it once on a cached 404.
+    let mut target = auth.gist_id.clone();
+    let (gist_id, status, json) = loop {
+        let cached = target.is_some();
+        if !cached {
+            target = find_backup_gist_id(auth).await?;
+        }
+        let Some(id) = target.take() else {
+            return Ok(None);
+        };
+        let url = format!("https://api.github.com/gists/{id}");
+        let (status, json) = auth.gist("GET", &url, None).await?;
+        if status != 404 || !cached {
+            break (id, status, json);
+        }
     };
-
-    let url = format!("https://api.github.com/gists/{gist_id}");
-    let (status, json) = auth.gist("GET", &url, None).await?;
     if status < 200 || status >= 300 {
         let msg = json
             .get("message")
@@ -771,18 +776,75 @@ pub async fn github_restore_sessions(
 
     let payload: BackupPayload =
         serde_json::from_str(content).map_err(|e| format!("解析云端备份数据失败: {e}"))?;
+    Ok(Some((gist_id, payload)))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubBackupCheck {
+    gist_id: Option<String>,
+    cloud_at: Option<u64>,
+    local_at: Option<u64>,
+    local_empty: bool,
+    identical: bool,
+}
+
+#[tauri::command]
+pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
+    let _guard = AUTH_LOCK.lock().await;
+    let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
+    let remote = read_backup(&mut auth).await?;
+    let sessions = load_raw_sessions()?;
+    let settings = load_settings();
+    let local_empty = sessions.is_empty() && settings.custom_groups.is_empty();
+    // A restore writes sessions.json today, but its version is the original backup time.
+    let local_at = if !settings.backup_dirty && (auth.last_backup_at.is_some() || local_empty) {
+        auth.last_backup_at
+    } else {
+        let modified = fs::metadata(sessions_file_path()?)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        modified
+            .max(Some(settings.groups_updated_at))
+            .filter(|t| *t > 0)
+    };
+    let identical = remote.as_ref().is_some_and(|(_, backup)| {
+        backup.sessions == sessions && backup.custom_groups == settings.custom_groups
+    });
+    Ok(GitHubBackupCheck {
+        cloud_at: remote.as_ref().map(|(_, backup)| backup.updated_at),
+        gist_id: remote.map(|(id, _)| id),
+        local_at,
+        local_empty,
+        identical,
+    })
+}
+
+#[tauri::command]
+pub async fn github_restore_sessions(
+    state: State<'_, MasterKeyState>,
+) -> Result<GitHubRestoreResult, String> {
+    let _guard = AUTH_LOCK.lock().await;
+    let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
+    let (gist_id, payload) = read_backup(&mut auth)
+        .await?
+        .ok_or("未在 GitHub 找到 ShellX 云备份记录")?;
 
     save_raw_sessions(&payload.sessions)?;
+    let decrypted = list_sessions(state)?;
     auth.gist_id = Some(gist_id);
+    auth.last_backup_at = Some(payload.updated_at);
     save_auth(&auth)?;
 
-    let decrypted = list_sessions(state)?;
     crate::logger::log_info(
         "GITHUB",
         &format!("已从云端恢复 {} 个会话", decrypted.len()),
     );
 
     Ok(GitHubRestoreResult {
+        account: GitHubStatus::from_stored(&auth),
         commands: payload.commands,
         sessions: decrypted,
         custom_groups: payload.custom_groups,
@@ -830,6 +892,9 @@ mod tests {
                     })
                 );
                 assert!(status != 401);
+            } else if url == "https://api.github.com/gists?per_page=100&page=1" {
+                assert_eq!((method, body), ("GET", None));
+                assert!(token.is_some());
             } else {
                 assert_eq!(url, "https://api.github.com/gists/abc");
                 assert!(matches!(
@@ -876,6 +941,43 @@ mod tests {
             200,
             json!({"access_token":"gho_new","refresh_token":"ghr_new","expires_in":28800,"refresh_token_expires_in":15897600}),
         )
+    }
+
+    #[tokio::test]
+    async fn check_reads_backup_without_advancing_last_sync() {
+        let content = json!({"version":1,"updatedAt":74,"sessions":[],"customGroups":["dev"]});
+        let mock = Mock {
+            path: std::env::temp_dir().join(format!("shellx-{}.json", uuid::Uuid::new_v4())),
+            responses: RefCell::new(VecDeque::from([
+                (
+                    200,
+                    json!({"files":{LEGACY_BACKUP_FILE_NAME:{"content":content.to_string()}}}),
+                ),
+                (404, json!({})),
+                (200, json!([])),
+                (503, json!({})),
+                (
+                    200,
+                    json!({"files":{BACKUP_FILE_NAME:{"content":"invalid"}}}),
+                ),
+            ])),
+        };
+        MOCK.scope(mock, async {
+            assert_eq!(github_check_backup().await.err().unwrap(), AUTH_REQUIRED);
+            let mut auth = legacy();
+            auth.tokens = Some(pair(now_unix_sec()));
+            save_auth(&auth).unwrap();
+            let (id, backup) = read_backup(&mut auth).await.unwrap().unwrap();
+            assert_eq!(id, "abc");
+            assert_eq!(backup.updated_at, 74);
+            assert_eq!(backup.custom_groups, ["dev"]);
+            assert!(read_backup(&mut auth).await.unwrap().is_none());
+            assert!(read_backup(&mut auth).await.is_err());
+            assert!(read_backup(&mut auth).await.is_err());
+            assert_eq!(load_auth().unwrap().last_backup_at, Some(42));
+            fs::remove_file(auth_file_path().unwrap()).unwrap();
+        })
+        .await;
     }
 
     #[test]
