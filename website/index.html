@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="ShellX 是一款基于 Tauri v2、Rust 与 React 构建的轻量开源桌面客户端，集成 SSH 终端、SFTP/FTP 双栏文件管理、目录差异对比、Xshell/Xftp 导入、主控密码加密与 GitHub Gist 云备份。">
+<title>ShellX — 轻量开源 SSH 终端与双栏文件管理客户端</title>
+<link rel="icon" href="images/logo.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body style="margin:0">
+<div id="home">
+<header>
+<div class="wrap">
+<a class="brand" href="#home"><img src="images/logo.svg" alt="">ShellX</a>
+<nav>
+<a href="#home">首页</a>
+<a href="#features">功能特性</a>
+<a href="#workflow">核心体验</a>
+<a href="#scenarios">适用场景</a>
+<a href="#architecture">安全与架构</a>
+</nav>
+<a class="source" href="https://github.com/wangshuyu/shellx" target="_blank" rel="noreferrer"><img src="images/terminal.svg" alt="">GitHub<img src="images/arrow-up-right.svg" alt=""></a>
+</div>
+</header>
+
+<main>
+<div class="hero">
+<img class="waves" src="images/waves.svg" alt="">
+<div class="intro">
+<a class="badge" href="https://github.com/wangshuyu/shellx/commits/main" target="_blank" rel="noreferrer"><i></i>ShellX v0.1.0<span></span>Tauri v2 · Rust 驱动 · 轻量开源<img src="images/chevron-right.svg" alt=""></a>
+<h1>终端与文件管理，<strong>合二为一</strong></h1>
+<p>ShellX 是一款基于 Tauri v2 与 Rust 构建的轻量开源 SSH、SFTP 和 FTP 桌面客户端。<br>在一个窗口中完成服务器连接、分屏终端、双栏文件对比传输与加密云同步。</p>
+<div class="actions">
+<a class="primary" href="#features">探索功能</a>
+<a class="secondary" href="#demo"><img src="images/play.svg" alt="">交互预览</a>
+<a class="secondary" href="#start">快速开始</a>
+</div>
+<ul class="highlights" aria-label="核心指标">
+<li><strong>Rust + Tauri v2</strong><span>低内存原生桌面体验</span></li>
+<li><strong>SSH / SFTP / FTP</strong><span>多协议一站式管理</span></li>
+<li><strong>AES-256-GCM</strong><span>主控密码本地与云端加密</span></li>
+<li><strong>Xshell / Xftp 导入</strong><span>批量扫描配置平滑迁移</span></li>
+</ul>
+</div>
+
+<section id="demo" aria-label="ShellX 交互演示">
+<div class="window">
+<div class="titlebar"><img src="images/logo.svg" alt="">ShellX<span></span><img src="images/minus.svg" alt=""><img src="images/square.svg" alt=""><img src="images/close.svg" alt=""></div>
+<div class="workspace">
+<div class="rail">
+<label for="hide"><input name="toggle" id="hide" type="checkbox" aria-label="切换会话列表"><img src="images/panel-left.svg" alt=""></label><img src="images/server.svg" alt=""><img src="images/folder-open.svg" alt=""><img src="images/settings.svg" alt=""></div>
+<aside><b>会话管理</b>
+<label for="fold"><input name="toggle" id="fold" type="checkbox" aria-label="生产环境"><img src="images/chevron-down.svg" alt=""><img src="images/group.svg" alt="">生产环境</label>
+<label for="web"><img src="images/monitor.svg" alt="">Web Server<i></i></label>
+<label for="db"><img src="images/monitor.svg" alt="">Database<i></i></label>
+<div><img src="images/chevron-down.svg" alt=""><img src="images/group.svg" alt="">开发环境</div>
+<label for="dev"><img src="images/monitor.svg" alt="">Dev Server<i></i></label></aside>
+<div class="pane">
+<div class="tabs">
+<label for="web"><input name="host" id="web" type="radio" checked="" aria-label="Web Server"><i></i>Web Server</label>
+<label for="db"><input name="host" id="db" type="radio" aria-label="Database"><i></i>Database</label>
+<label for="dev"><input name="host" id="dev" type="radio" aria-label="Dev Server"><i></i>Dev Server</label><span></span>
+<label for="shell" title="SSH 终端"><input name="mode" id="shell" type="radio" checked="" aria-label="SSH 终端"><img src="images/terminal.svg" alt=""></label>
+<label for="files" title="文件管理"><input name="mode" id="files" type="radio" aria-label="文件管理"><img src="images/folder-open.svg" alt=""></label>
+<label for="split" title="分屏"><input name="mode" id="split" type="radio" aria-label="分屏"><img src="images/columns.svg" alt=""></label></div>
+<div class="content">
+<div class="terminal">
+<div class="output web">
+<div><em>root@web-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><img src="images/mark.svg" alt="">
+<div><b>root</b>@<b>web-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 12 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 2.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@web-01</em>:<b>~</b> $ <span class="cursor"></span></div>
+<div class="output db">
+<div><em>root@db-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><img src="images/mark.svg" alt="">
+<div><b>root</b>@<b>db-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 13 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 3.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@db-01</em>:<b>~</b> $ <span class="cursor"></span></div>
+<div class="output dev">
+<div><em>root@dev-01</em>:<b>~</b> $ fastfetch</div>
+<div class="report"><img src="images/mark.svg" alt="">
+<div><b>root</b>@<b>dev-01</b><br>───────────────<br><b>OS</b>: Ubuntu 24.04 LTS x86_64<br><b>Kernel</b>: 6.8.0-41-generic<br><b>Uptime</b>: 14 days, 4 hours<br><b>Shell</b>: bash 5.2.21<br><b>Memory</b>: 4.31 GiB / 8.00 GiB
+<div class="colors"><span style="background: rgb(70, 82, 106);"></span><span style="background: rgb(255, 119, 134);"></span><span style="background: rgb(86, 223, 172);"></span><span style="background: rgb(255, 208, 108);"></span><span style="background: rgb(97, 164, 255);"></span><span style="background: rgb(186, 145, 255);"></span><span style="background: rgb(94, 227, 239);"></span><span style="background: rgb(226, 234, 247);"></span></div></div></div><em>root@dev-01</em>:<b>~</b> $ <span class="cursor"></span></div></div>
+<div class="files"><strong><img src="images/drive.svg" alt="">本地  D:/project</strong>
+<div><img src="images/folder.svg" alt="">assets</div>
+<div><img src="images/folder.svg" alt="">src</div>
+<div><img src="images/file.svg" alt="">index.html</div>
+<div><img src="images/file.svg" alt="">package.json</div>
+<div><img src="images/file.svg" alt="">README.md</div></div>
+<div class="files"><strong><img src="images/globe.svg" alt="">远程  /var/www</strong>
+<div><img src="images/folder.svg" alt="">assets</div>
+<div><img src="images/folder.svg" alt="">src</div>
+<div><img src="images/file.svg" alt="">index.html</div>
+<div><img src="images/file.svg" alt="">package.json</div>
+<div><img src="images/file.svg" alt="">README.md</div></div></div>
+<div class="status"><i></i>已连接 · SSH<span></span>UTF-8　 xterm-256color</div></div></div></div></section>
+<div class="switch">
+<label for="shell"><img src="images/terminal.svg" alt="">SSH 终端</label>
+<label for="files"><img src="images/folder-open.svg" alt="">文件管理</label>
+<label for="split"><img src="images/columns.svg" alt="">分屏</label></div>
+<p class="demo-tip">点击上方标签、侧栏或按钮即可实时体验视图与主机切换</p>
+</div>
+
+<section class="wrap section" id="features">
+<div class="section-head">
+<span class="eyebrow">功能特性</span>
+<h2>覆盖日常运维的每一处细节</h2>
+<p>从底层 Rust 异步协议栈到顺手的桌面交互，ShellX 把终端、文件传输与会话管理打磨成一个紧凑好用的工作台。</p>
+</div>
+<div class="grid">
+<article>
+<img src="images/terminal.svg" alt="">
+<h3>高性能 SSH 终端</h3>
+<p>纯 Rust <code>russh</code> 后端配合 <code>xterm.js</code>，支持 256 色与 10,000 行回滚。支持密码、私钥与多轮交互认证，内置心跳保活与断线自动重试。</p>
+</article>
+<article>
+<img src="images/folder-open.svg" alt="">
+<h3>双栏文件管理（SFTP &amp; FTP）</h3>
+<p>本地与远程左右对照、文件行对齐浏览，支持多选拖拽、递归搜索统计、远程权限修改，以及调用外部编辑器直接修改远程文件并自动回传。</p>
+</article>
+<article>
+<img src="images/columns.svg" alt="">
+<h3>多维分屏与极速切换</h3>
+<p>同一会话内支持终端与文件并排工作，也支持右键 SSH 标签创建左右或上下独立分屏。拖动分隔条自由缩放，按 <code>Alt + 1 / 2 / 3</code> 秒切视图。</p>
+</article>
+<article>
+<img src="images/arrow-left-right.svg" alt="">
+<h3>并发传输队列与断点续传</h3>
+<p>目录递归并发上传、下载与远程复制，可配置并发数与排除规则。底部队列支持暂停、恢复、单项移出、失败重试、同名策略与核对后续传。</p>
+</article>
+<article>
+<img src="images/git-compare.svg" alt="">
+<h3>目录差异对比与同步</h3>
+<p>一键对比本地与远程目录差异，支持文件内容文本 Diff 预览。自由选择同步方向并勾选待传输项，安全保留目标端独有文件。</p>
+</article>
+<article>
+<img src="images/zap.svg" alt="">
+<h3>快捷命令与日志高亮</h3>
+<p>按分组或会话保存常用命令，预览后一键填入或执行，多行粘贴自动二次确认防误触。内置终端日志高亮，报错与关键信息一目了然。</p>
+</article>
+<article>
+<img src="images/layers.svg" alt="">
+<h3>会话分组与 Xshell 导入</h3>
+<p>通过多级文件夹整理主机并自定义排序、默认视图与起始目录。支持扫描并批量导入 Xshell（<code>.xsh</code>）与 Xftp 会话配置，零负担迁移。</p>
+</article>
+<article>
+<img src="images/shield-check.svg" alt="">
+<h3>主控密码与主机指纹校验</h3>
+<p>首次连接核对主机指纹并持久化到 <code>known_hosts.json</code>，指纹变更自动拦截。启用主控密码后使用 PBKDF2 + AES-256-GCM 加密凭据。</p>
+</article>
+<article>
+<img src="images/cloud.svg" alt="">
+<h3>GitHub 私有云备份</h3>
+<p>通过 OAuth 设备码快捷登录并支持令牌自动续期，一键备份会话与分组至个人私密 Gist。开启主控密码后云端仅存密文，换机恢复更安心。</p>
+</article>
+</div>
+</section>
+
+<section class="workflow-band section" id="workflow">
+<div class="wrap">
+<div class="section-head">
+<span class="eyebrow">核心体验</span>
+<h2>为真实运维工作流而设计</h2>
+<p>不止于能连上服务器，更关注高频操作中的顺手程度与容错能力。</p>
+</div>
+
+<div class="showcase">
+<div class="showcase-text">
+<span class="pill">终端工作流</span>
+<h3>终端与文件无缝联动，多屏并行不慌乱</h3>
+<p>无论是同时盯住两台节点的日志，还是边传包边执行发布脚本，ShellX 让终端操作与文件定位自然衔接。</p>
+<ul class="checklist">
+<li><strong>SSH 标签独立分屏：</strong>右键标签即可建立左右或上下独立连接，随时切换方向或取消分屏且保留会话。</li>
+<li><strong>终端进入目录</strong>　右键单击远程目录，确认后即可向终端发送 <code>cd</code> 命令。</li>
+<li><strong>快捷命令与安全粘贴：</strong>右键菜单快速调用命令库，开启右键直接粘贴时可用 <code>Shift + 右键</code> 唤出菜单；多行粘贴自动预览确认。</li>
+<li><strong>可靠重连机制：</strong>断线后最多自动重试 5 次并可随时取消，同时兼容仅开放 SFTP 的受限主机。</li>
+</ul>
+</div>
+<div class="showcase-card">
+<div class="mini-head"><span>SSH 分屏与快捷命令</span><i>web-01 ⇄ web-02</i></div>
+<div class="mini-split">
+<div class="mini-term">
+<div class="line"><em>web-01</em> $ journalctl -u nginx -f</div>
+<div class="line dim">[INFO] reload worker process ok</div>
+<div class="line warn">[WARN] upstream slow 420ms</div>
+<div class="line ok">[200] GET /api/health 12ms</div>
+</div>
+<div class="mini-term">
+<div class="line"><em>web-02</em> $ docker compose ps</div>
+<div class="line ok">api-gw &nbsp;&nbsp; Up 12d (healthy)</div>
+<div class="line ok">worker &nbsp;&nbsp; Up 12d (healthy)</div>
+<div class="line dim">redis &nbsp;&nbsp;&nbsp; Up 12d (healthy)</div>
+</div>
+</div>
+<div class="mini-bar">
+<span>快捷命令：重启 Nginx</span>
+<span>查看磁盘占用</span>
+<span>日志高亮：开</span>
+</div>
+</div>
+</div>
+
+<div class="showcase reverse">
+<div class="showcase-text">
+<span class="pill">文件与同步</span>
+<h3>工程级传输队列，大目录同步可控可追溯</h3>
+<p>告别黑盒式上传下载。传输进度、冲突策略、排除规则和目录差异全部清晰可控，避免误覆盖线上文件。</p>
+<ul class="checklist">
+<li><strong>精细化传输队列：</strong>支持按当前标签全部暂停、恢复、停止，展开批量任务可单独移出某个文件，失败项可重新校验重试。</li>
+<li><strong>灵活冲突与续传：</strong>同名文件可选跳过、覆盖、仅覆盖较旧或重命名；目标文件较短时核对已有内容后续传，FTP 支持分块读写。</li>
+<li><strong>差异对比与文本 Diff：</strong>先对比本地与远程目录差异、查看文本变更，再勾选需要同步的条目，目标端独有文件默认安全保留。</li>
+<li><strong>外部编辑器联动：</strong>指定本地编辑器打开远程文件，自动通过临时副本编辑并监听保存回传，直到编辑器退出。</li>
+</ul>
+</div>
+<div class="showcase-card">
+<div class="mini-head"><span>目录差异对比 · /var/www/app</span><i>同步方向：本地 → 远程</i></div>
+<div class="mini-diff">
+<div class="diff-row add"><span>+</span><b>dist/app.8f2a.js</b><em>新增 · 184 KB</em></div>
+<div class="diff-row mod"><span>~</span><b>index.html</b><em>本地较新 · 2.4 KB</em></div>
+<div class="diff-row mod"><span>~</span><b>config/nginx.conf</b><em>查看文本 Diff</em></div>
+<div class="diff-row keep"><span>=</span><b>uploads/banner.png</b><em>远程独有 · 保留</em></div>
+</div>
+<div class="mini-queue">
+<div class="queue-info"><span>传输队列 · 并发 4</span><em>78% · 暂停 / 恢复</em></div>
+<div class="progress"><span></span></div>
+</div>
+</div>
+</div>
+
+<div class="showcase">
+<div class="showcase-text">
+<span class="pill">迁移与桌面体验</span>
+<h3>从旧工具平滑迁移，原生 Windows 质感</h3>
+<p>无需手动一条条重录服务器列表，也无需忍受沉重的 Electron 内存占用，打开即用、常驻托盘。</p>
+<ul class="checklist">
+<li><strong>Xshell / Xftp 批量导入：</strong>多选 <code>.xsh</code> 文件或直接扫描整个目录，预览勾选后一键导入会话与分组，且不读取明文密码与私钥。</li>
+<li><strong>自定义无边框窗口：</strong>紧凑现代的自定义标题栏与窗口控制，把更多屏幕空间留给终端与文件列表。</li>
+<li><strong>系统托盘与单实例：</strong>关闭窗口可最小化至托盘常驻，托盘菜单一键唤出主窗口或退出，避免重复打开多个实例。</li>
+<li><strong>日志清理与自动更新：</strong>内置运行日志保留策略与一键清空，并支持基于 GitHub Releases 或自定义接口的版本更新检查。</li>
+</ul>
+</div>
+<div class="showcase-card">
+<div class="mini-head"><span>导入会话预览</span><i>已扫描 14 个配置</i></div>
+<div class="mini-import">
+<div class="imp-row"><b>生产集群 / gateway-01</b><span>SSH · 22</span></div>
+<div class="imp-row"><b>生产集群 / mysql-master</b><span>SSH · 2222</span></div>
+<div class="imp-row"><b>静态资源 / cdn-origin</b><span>SFTP · 22</span></div>
+<div class="imp-row"><b>测试环境 / staging-api</b><span>SSH · 22</span></div>
+</div>
+<div class="mini-bar">
+<span>保留原目录分组</span>
+<span>跳过密码与私钥</span>
+<span>支持自定义默认视图</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="wrap section" id="scenarios">
+<div class="section-head">
+<span class="eyebrow">适用场景</span>
+<h2>不同角色，同样顺手</h2>
+<p>无论是个人开发者部署站点，还是运维工程师日常巡检多套环境，ShellX 都能贴合你的工作习惯。</p>
+</div>
+<div class="scenario-grid">
+<article class="scenario-card">
+<span class="tag">站点发布</span>
+<h3>Web 应用部署与增量更新</h3>
+<p>在分屏视图中用目录差异对比快速筛出变更文件并上传，同时在旁边的终端实时查看 Nginx / Node / Docker 日志并执行平滑重启，不必在多个软件间来回切换。</p>
+</article>
+<article class="scenario-card">
+<span class="tag">集群运维</span>
+<h3>多环境服务器分组巡检</h3>
+<p>按生产、预发、测试建立文件夹分组，从 Xshell 一键导入历史主机列表。通过多标签与 SSH 独立分屏并行观察多台机器状态，配合快捷命令大幅减少重复输入。</p>
+</article>
+<article class="scenario-card">
+<span class="tag">故障排查</span>
+<h3>线上配置编辑与日志诊断</h3>
+<p>开启终端日志高亮快速捕捉异常堆栈；需要修改远程配置时直接调用本地熟悉的编辑器打开，保存即自动回传，既保留本地编辑器的流畅手感又省去手动上传下载。</p>
+</article>
+<article class="scenario-card">
+<span class="tag">多端办公</span>
+<h3>换机迁移与加密云端漫游</h3>
+<p>在公司与家用电脑上通过 GitHub 快捷登录同一账号，一键将分组与会话备份至私有 Gist。开启主控密码后凭据全程密文落盘与同步，兼顾便利与安全。</p>
+</article>
+</div>
+</section>
+
+<section class="arch-band section" id="architecture">
+<div class="wrap">
+<div class="section-head">
+<span class="eyebrow">安全与架构</span>
+<h2>透明可信的安全模型与原生架构</h2>
+<p>代码完全开源，所有凭据与配置默认保存在本机用户目录，不依赖任何第三方中转服务器。</p>
+</div>
+
+<div class="arch-grid">
+<div class="arch-panel">
+<h3><img src="images/lock.svg" alt="">端到端安全设计</h3>
+<ul class="detail-list">
+<li>
+<strong>主控密码加密</strong>
+<span>采用 PBKDF2-HMAC-SHA256（100,000 次迭代）派生密钥，结合 Rust <code>ring</code> 库的 AES-256-GCM 加密会话密码与私钥口令，本机不存主密码明文。</span>
+</li>
+<li>
+<strong>SSH 主机指纹核验</strong>
+<span>首次连接明确提示核对指纹，支持单次信任或记录至 <code>known_hosts.json</code>；遇到指纹变更时立即阻止连接，防范中间人攻击。</span>
+</li>
+<li>
+<strong>系统级令牌保护</strong>
+<span>Windows 端通过 DPAPI 加密存储 GitHub 访问令牌与刷新令牌，支持自动续期与 401 重试，不裸露明文凭据。</span>
+</li>
+<li>
+<strong>私密 Gist 零明文备份</strong>
+<span>云备份仅写入用户自己的 GitHub 私有 Gist（<code>shellx-backup.json</code>）；启用主控密码后，上传的敏感凭据均为密文。</span>
+</li>
+</ul>
+</div>
+
+<div class="arch-side">
+<div class="arch-panel">
+<h3><img src="images/layers.svg" alt="">轻量原生技术栈</h3>
+<div class="stack-list">
+<div><span>桌面框架</span><strong>Tauri v2（系统托盘 / 原生对话框 / 无边框窗口）</strong></div>
+<div><span>Rust 后端</span><strong>tokio · russh · russh-sftp · suppaftp · ring</strong></div>
+<div><span>前端界面</span><strong>React 19 · TypeScript 5.8 · Vite 6 · xterm.js</strong></div>
+<div><span>数据存储</span><strong>本地 JSON 配置（%APPDATA%\shellx）</strong></div>
+</div>
+</div>
+
+<div class="arch-panel">
+<h3><img src="images/zap.svg" alt="">常用快捷键与交互</h3>
+<div class="shortcut-list">
+<div><kbd>Alt + 1 / 2 / 3</kbd><span>切换 SSH 终端 / 文件管理 / 分屏视图</span></div>
+<div><kbd>Ctrl / Shift + 点击</kbd><span>文件列表多选与连续范围选择</span></div>
+<div><kbd>Shift + 右键</kbd><span>开启右键直接粘贴时唤出终端菜单</span></div>
+<div><kbd>双击分隔条</kbd><span>一键复位分屏宽度或高度比例</span></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="wrap section" id="start">
+<div class="cta-box">
+<div class="cta-text">
+<span class="eyebrow light">开源免费 · 持续演进</span>
+<h2>立即体验或参与构建 ShellX</h2>
+<p>ShellX 在 GitHub 完全开源，支持从源码快速运行与打包原生安装包。欢迎提交 Issue、建议新特性或发起 Pull Request。</p>
+<div class="cta-actions">
+<a class="cta-primary" href="https://github.com/wangshuyu/shellx" target="_blank" rel="noreferrer"><img src="images/terminal.svg" alt="">访问 GitHub 仓库</a>
+<a class="cta-secondary" href="https://github.com/wangshuyu/shellx/blob/main/README.zh-CN.md" target="_blank" rel="noreferrer">阅读中文文档 ↗</a>
+</div>
+</div>
+<pre class="cta-code"><code># 克隆仓库并启动本地开发环境
+git clone https://github.com/wangshuyu/shellx.git
+cd shellx
+npm install
+npm run tauri dev
+
+# 打包原生桌面安装包
+npm run tauri build</code></pre>
+</div>
+</section>
+</main>
+
+<footer class="wrap">
+<a class="brand" href="#home"><img src="images/logo.svg" alt="">ShellX</a>
+<div class="footer-links">
+<a href="https://github.com/wangshuyu/shellx" target="_blank" rel="noreferrer">GitHub 仓库 ↗</a>
+<a href="https://github.com/wangshuyu/shellx/blob/main/README.zh-CN.md" target="_blank" rel="noreferrer">中文文档 ↗</a>
+<a href="https://github.com/wangshuyu/shellx/blob/main/README.md" target="_blank" rel="noreferrer">English README ↗</a>
+<a href="https://github.com/wangshuyu/shellx/issues" target="_blank" rel="noreferrer">问题反馈 ↗</a>
+</div>
+</footer>
+</div>
+</body>
+</html>
