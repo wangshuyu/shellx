@@ -84,6 +84,7 @@ export function TerminalPane({
   const prefsRef = useRef<TermPrefs>(DEFAULT_PREFS);
   const toastTimerRef = useRef<number | null>(null);
 
+  const [prefsReady, setPrefsReady] = useState(false);
   const [prefs, setPrefs] = useState<TermPrefs>(DEFAULT_PREFS);
   const [toast, setToast] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -123,7 +124,10 @@ export function TerminalPane({
         prefsRef.current = next;
         setPrefs(next);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPrefsReady(true);
+      });
 
     const onSettingsChanged = (e: Event) => {
       const cfg = (e as CustomEvent<AppSettings>).detail;
@@ -161,6 +165,8 @@ export function TerminalPane({
     const el = containerRef.current;
     if (!el) return;
 
+    // Measure the PTY with the saved font metrics before starting SSH.
+    if (!prefsReady) return;
     const initial = prefsRef.current;
     const preset = getTerminalTheme(initial.themeId);
 
@@ -344,7 +350,7 @@ export function TerminalPane({
       fitRef.current = null;
       searchRef.current = null;
     };
-  }, [tabId, persistFontSize, showToast]);
+  }, [tabId, persistFontSize, showToast, prefsReady]);
 
   const [reconnecting, setReconnecting] = useState(false);
   useEffect(() => {
@@ -360,10 +366,11 @@ export function TerminalPane({
   }, [tabId]);
   const [highlight, setHighlight] = useState(false);
   useEffect(() => {
-    if (visible && highlight && termRef.current) return highlightOutput(termRef.current);
-  }, [highlight, visible]);
+    if (prefsReady && visible && highlight && termRef.current) return highlightOutput(termRef.current);
+  }, [highlight, visible, prefsReady]);
   // Connect or reconnect when connectSeq changes
   useEffect(() => {
+    if (!prefsReady) return;
     let cancelled = false;
     const term = termRef.current;
     const fit = fitRef.current;
@@ -382,6 +389,10 @@ export function TerminalPane({
     Promise.resolve().then(()=>cancelled?undefined:api.sshConnect(tabId,session,cols,rows))
       .then(() => {
         if (cancelled) return;
+        // Resize events during authentication can precede backend registration.
+        if (term && (term.cols !== cols || term.rows !== rows)) {
+          api.sshResize(tabId, term.cols, term.rows).catch(() => {});
+        }
         onStatusChange("connected");
         termRef.current?.focus();
       })
@@ -395,11 +406,11 @@ export function TerminalPane({
     return () => {
       cancelled = true;
     };
-  }, [tabId, connectSeq]);
+  }, [tabId, connectSeq, prefsReady]);
 
   // Re-fit & focus whenever switching back from SFTP to Shell
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !prefsReady) return;
     const id = requestAnimationFrame(() => {
       if (!fitRef.current || !termRef.current) return;
       fitRef.current.fit();
@@ -407,7 +418,7 @@ export function TerminalPane({
       termRef.current.focus();
     });
     return () => cancelAnimationFrame(id);
-  }, [visible, tabId]);
+  }, [visible, tabId, prefsReady]);
 
   const runSearch = useCallback(
     (direction: "next" | "prev", queryOverride?: string, caseOverride?: boolean) => {
