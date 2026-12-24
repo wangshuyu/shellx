@@ -25,6 +25,8 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    logger::set_enabled(settings::load_settings().log_enabled);
+    logger::install_panic_hook();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main_window(app);
@@ -36,7 +38,8 @@ pub fn run() {
         .setup(|app| {
             let app_settings = settings::load_settings();
             logger::cleanup_old_logs(app_settings.log_retention_days);
-            logger::log_info("APP", &format!("ShellX v{} 启动", env!("CARGO_PKG_VERSION")));
+            logger::log_info("APP", &format!("ShellX v{} 启动 os={} arch={} debug={}",
+                env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, cfg!(debug_assertions)));
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "系统设置", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 ShellX", true, None::<&str>)?;
@@ -105,6 +108,7 @@ pub fn run() {
             github::github_check_backup,
             github::github_backup_sessions,
             github::github_restore_sessions,
+            logger::diagnostic_event,
             logger::get_log_info,
             logger::clear_logs,
             logger::open_log_dir,
@@ -141,4 +145,5 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running ShellX");
+    logger::log_info("APP", "ShellX 退出");
 }

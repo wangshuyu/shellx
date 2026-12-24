@@ -26,7 +26,8 @@
   - Real-time transfer progress tracking.
   - Quick actions: create folder, rename, delete, open local path in system Explorer, and edit local/remote files with an external editor.
   - Pause, resume or stop all transfers in the current tab from the queue. Expand a batch and click × to remove one file. The source stays intact and the destination may retain partial data. Failed transfers can be retried. Resolve conflicts by skipping, overwriting, comparing timestamps, renaming, or verifying the existing prefix before resuming. FTP transfers use bounded buffers.
-  - Preview one-way sync without deleting destination-only files. Search remote directories, calculate directory sizes and edit permissions (FTP requires SITE CHMOD).
+  - Right-click selected files or folders to upload or download differences. Review changes before overwriting files regardless of modification time. Destination-only files are preserved.
+  - Search remote directories, calculate directory sizes and edit permissions (FTP requires SITE CHMOD).
   - Configure an external editor. Changes are watched until the editor process exits. Send a confirmed cd command from a remote folder.
 - **Session & Workspace Management**
   - Preview and import SSH/SFTP connection settings from multiple Xshell .xsh files or a directory. Credentials are excluded.

@@ -63,6 +63,30 @@
 .sx-dialog label {
   display: block;
 }
+.diff-picker {
+  min-width: 0;
+  font-size: 13px;
+}
+.diff-files {
+  max-height: min(48vh, 420px);
+  overflow: auto;
+  margin-bottom: 10px;
+  border-block: 1px solid var(--border);
+}
+.sx-dialog .diff-picker label {
+  display: flex;
+  align-items: center;
+  padding-inline: 4px;
+  cursor: pointer;
+}
+.diff-files label:hover {
+  background: var(--bg-root);
+}
+.diff-files span {
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .permission-help {
   display: grid;
   gap: 3px;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "../src/api.ts";
+import { ComparisonCache } from "../src/compareDirectories.ts";
 import { buildJobs, runJobs, permissionBits } from "../src/transferJobs.ts";
 import { parseXshell } from "../src/xshell.ts";
 
@@ -70,6 +71,65 @@ test("one-way sync ignores identical and excluded files and never schedules dele
     jobs.map((j) => j.dst),
     ["/dst/b", "/dst/changed"],
   );
+});
+
+test("recursive difference download checks equal sizes and respects exclusions on both sides", async (t) => {
+  const dir = (path) => ({ ...file("folder", path), isDir: true });
+  const files = (base, names) => names.map(name => file(name, base + "/" + name));
+  const listings = {
+    "/dst": [dir("/dst/folder")],
+    "/src/folder": files("/src/folder", ["same", "changed", "new", "ignored", "protected"]),
+    "/dst/folder": files("/dst/folder", ["same", "changed", "only-here", "protected"]),
+  };
+  let comparisons = 0;
+  t.mock.method(api, "readComparisonFile", async (_, kind, path) =>
+    path.endsWith("/changed") ? kind : "same");
+  const jobs = await buildJobs([dir("/src/folder")], {
+    ...options, sync: true, from: "remote", to: "local",
+    list: async (_, path) => ({ entries: listings[path] }),
+    include: f => f.name !== "ignored",
+    includeTarget: f => f.name !== "protected",
+    onCompare: () => comparisons++,
+  }, unexpected);
+  assert.equal(comparisons, 2);
+  assert.deepEqual(jobs.map(j => [j.dst, !!j.existing]), [
+    ["/dst/folder/changed", true], ["/dst/folder/new", false],
+  ]);
+});
+
+test("preview reuses both comparison directions and rechecks changed metadata", async t => {
+  const cache = new ComparisonCache();
+  const a = file("a"), b = file("b");
+  const right = [file("a", "/dst/a"), file("b", "/dst/b")];
+  const digest = t.mock.method(api, "readComparisonFile", async (_, kind, path) =>
+    path.endsWith("/a") ? "same" : kind);
+  const opts = { ...options, sync: true, comparison: { cache, forward: true },
+    list: async () => ({ entries: right }) };
+  assert.deepEqual((await buildJobs([a,b], opts, unexpected)).map(j => j.src.name), ["b"]);
+  assert.equal(digest.mock.callCount(), 4);
+  const reverse = { ...opts, from: "remote", to: "local", base: "/src",
+    comparison: { cache, forward: false }, list: async () => ({ entries: [a,b] }) };
+  assert.deepEqual((await buildJobs(right, reverse, unexpected)).map(j => j.src.name), ["b"]);
+  assert.equal(digest.mock.callCount(), 4);
+  right[0].modified++;
+  await buildJobs([a,b], opts, unexpected);
+  assert.equal(digest.mock.callCount(), 6);
+});
+
+test("preview limits parallel directory reads, skips empty directories and serializes FTP", async () => {
+  const dirs = Array.from({length: 12}, (_, i) => ({ ...file(String(i)), isDir: true }));
+  for (const ftp of [false, true]) {
+    let active = 0, peak = 0;
+    const list = async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return { entries: [] };
+    };
+    const jobs = await buildJobs(dirs, { ...options, sync: true, list, ftp, concurrency: 3 }, unexpected);
+    assert.equal(peak, ftp ? 1 : 3);
+    assert.deepEqual(jobs, []);
+  }
 });
 
 test("parallel workers consume each nested job once, retry only failed paths", async (t) => {
@@ -149,7 +209,9 @@ test("removing an overwrite before commit preserves the original", async (t) => 
   t.mock.method(api, "sftpUpload", async (_, src, dst, overwrite, id) => removed.add(id));
   const cleanup = t.mock.method(api, "sftpDelete", async () => {});
   const rename = t.mock.method(api, "sftpRename", async () => {});
-  const failed = await runJobs(jobs, { ...options, list, removed }, 1);
+  const writes = [];
+  const failed = await runJobs(jobs, { ...options, list, removed, onWrite: path => writes.push(path) }, 1);
+  assert.deepEqual(writes, []);
   assert.equal(failed.size, 0);
   assert.equal(rename.mock.callCount(), 0);
   assert.equal(cleanup.mock.callCount(), 1);

@@ -5,6 +5,40 @@ export type Difference = "left" | "right" | "type" | "size" | "content" | "neste
 type Pair = [FileEntry, FileEntry];
 type Include = (entry: FileEntry, side: "left" | "right") => boolean;
 
+// Track actual writes, not the original selection or unchecked preview items.
+export function transferScope(base: string, local: boolean) {
+  const key = (path: string) => local ? path.replaceAll("\\", "/").toLowerCase() : path;
+  const prefix = key(base).replace(/\/+$/, "") + "/";
+  const roots = new Set<string>();
+  const root = (path: string) => path.slice(prefix.length).split("/", 1)[0];
+  const touched = (path: string) => path.startsWith(prefix) && roots.has(root(path));
+  return {
+    record(path: string) {
+      const target = key(path);
+      if (target.startsWith(prefix)) roots.add(root(target));
+    },
+    get changed() { return roots.size > 0; },
+    affects(path: string) {
+      const target = key(path);
+      return roots.size > 0 && (touched(target) || prefix.startsWith(target.replace(/\/+$/, "") + "/"));
+    },
+    merge(previous: FileEntry[], fresh: FileEntry[]) {
+      const changed = new Map(fresh.filter(f => touched(key(f.path))).map(f => [key(f.path), f]));
+      const entries: FileEntry[] = [];
+      for (const entry of previous) {
+        const path = key(entry.path);
+        if (!touched(path)) entries.push(entry);
+        else {
+          const replacement = changed.get(path);
+          if (replacement) entries.push(replacement);
+          changed.delete(path);
+        }
+      }
+      return entries.concat([...changed.values()]);
+    },
+  };
+}
+
 function compareLevel(left: FileEntry[], right: FileEntry[], include: Include) {
   const differences = new Map<string, Difference>();
   const pending: Pair[] = [];
@@ -118,15 +152,24 @@ export class ComparisonCache {
   }
 
   invalidate(...paths: string[]) {
+    this.invalidateMatching((a, b) => paths.some(path => [a, b].some(p => within(p, path) || within(path, p))));
+    function within(child: string, parent: string) {
+      return child === parent || child.startsWith(parent.replace(/[\\/]+$/, "") + "/") ||
+        child.startsWith(parent.replace(/[\\/]+$/, "") + "\\");
+    }
+  }
+
+  invalidateTransfer(side: "left" | "right", affected: (path: string) => boolean) {
+    this.invalidateMatching((a, b) => affected(side === "left" ? a : b));
+  }
+
+  private invalidateMatching(matches: (a: string, b: string) => boolean) {
     this.revision++;
     this.parents.clear();
-    const within = (child: string, parent: string) =>
-      child === parent || child.startsWith(parent.replace(/[\\/]+$/, "") + "/") ||
-      child.startsWith(parent.replace(/[\\/]+$/, "") + "\\");
     for (const results of [this.files, this.directories, this.levels]) {
       for (const key of results.keys()) {
         const [a, b] = JSON.parse(key) as [string, string];
-        if (paths.some(path => [a, b].some(p => within(p, path) || within(path, p)))) {
+        if (matches(a, b)) {
           if (results === this.levels) this.forgetLevel(key);
           else results.delete(key);
         }

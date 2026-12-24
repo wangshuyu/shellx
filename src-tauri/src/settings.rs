@@ -179,7 +179,9 @@ pub fn save_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
     let path = settings_file_path()?;
     let text = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("序列化设置失败: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("保存设置失败: {e}"))
+    fs::write(path, text).map_err(|e| format!("保存设置失败: {e}"))?;
+    crate::logger::set_enabled(settings.log_enabled);
+    Ok(())
 }
 
 fn normalize_settings(settings: &mut AppSettings) {

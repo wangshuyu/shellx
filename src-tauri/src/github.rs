@@ -367,8 +367,8 @@ impl StoredGitHubAuth {
 
     fn invalidate(&mut self) -> String {
         self.tokens = None;
-        if let Err(err) = save_auth(self) {
-            crate::logger::log_error("GITHUB", &err);
+        if save_auth(self).is_err() {
+            crate::logger::log_error("GITHUB", "保存失效登录状态失败");
         }
         AUTH_REQUIRED.into()
     }
@@ -477,7 +477,7 @@ async fn fetch_and_save_user(tokens: OAuthTokens) -> Result<GitHubStatus, String
         auth.gist_id = find_backup_gist_id(&mut auth).await?;
     }
     save_auth(&auth)?;
-    crate::logger::log_info("GITHUB", &format!("已登录 GitHub 账号 @{login}"));
+    crate::logger::log_info("GITHUB", "已登录 GitHub");
     Ok(GitHubStatus::from_stored(&auth))
 }
 

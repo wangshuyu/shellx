@@ -1,9 +1,10 @@
-use crate::settings::{app_config_dir, load_settings};
+use crate::settings::app_config_dir;
 use chrono::Local;
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,27 +22,65 @@ pub fn log_dir_path() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static WRITE_FAILURES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Never persist panic payloads: they may include the input being parsed.
+        if let Some(loc) = info.location() {
+            let file = loc.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+            log_error("PANIC", &format!("{file}:{}:{}", loc.line(), loc.column()));
+        } else {
+            log_error("PANIC", "unknown location");
+        }
+        previous(info);
+    }));
+}
+
+#[tauri::command]
+pub async fn diagnostic_event(scope: String, message: String, failed: bool) {
+    if matches!(scope.as_str(), "IPC" | "UI" | "TRANSFER" | "COMPARE") {
+        append_log(if failed { "ERROR" } else { "INFO" }, &scope, &message);
+    }
+}
+
 fn append_log(level: &str, scope: &str, message: &str) {
-    let settings = load_settings();
-    if !settings.log_enabled {
+    if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    let Ok(dir) = log_dir_path() else {
-        return;
-    };
+    if write_log(level, scope, message).is_err() {
+        WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn write_log(level: &str, scope: &str, message: &str) -> Result<(), String> {
+    let dir = log_dir_path()?;
     let now = Local::now();
     let file_path = dir.join(format!("shellx-{}.log", now.format("%Y-%m-%d")));
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(file_path) else {
-        return;
-    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file_path)
+        .map_err(|e| e.to_string())?;
     let line = format!(
-        "[{}] [{}] [{}] {}\n",
-        now.format("%Y-%m-%d %H:%M:%S"),
+        "[{}] [{}] [{}] pid={} {}\n",
+        now.format("%Y-%m-%d %H:%M:%S%.3f"),
         level,
         scope,
+        std::process::id(),
         message
+            .chars()
+            .take(1024)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
     );
-    let _ = file.write_all(line.as_bytes());
+    file.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn log_info(scope: &str, message: &str) {
@@ -101,14 +140,26 @@ pub fn get_log_info(max_lines: Option<usize>) -> Result<LogInfo, String> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut recent = String::new();
-    if let Some((_, latest_path, _)) = files.last() {
-        if let Ok(text) = fs::read_to_string(latest_path) {
-            let lines: Vec<&str> = text.lines().collect();
-            let start = lines.len().saturating_sub(limit);
-            recent = lines[start..].join("\n");
-        }
+    if let Some((_, latest_path, size)) = files.last() {
+        let mut file = fs::File::open(latest_path).map_err(|e| e.to_string())?;
+        let mut buf = Vec::new();
+        let start = size.saturating_sub(1024 * 1024);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| e.to_string())?;
+        file.take(size - start)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&buf);
+        let lines: Vec<_> = text.lines().skip(usize::from(start > 0)).collect();
+        recent = lines[lines.len().saturating_sub(limit)..].join("\n");
     }
 
+    let failures = WRITE_FAILURES.load(Ordering::Relaxed);
+    if failures > 0 {
+        recent.push_str(&format!(
+            "\n[WARN] 本次运行有 {failures} 条日志写入失败，请检查磁盘空间和目录权限。"
+        ));
+    }
     Ok(LogInfo {
         log_dir: dir.to_string_lossy().to_string(),
         file_count: files.len(),

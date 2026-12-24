@@ -1,4 +1,5 @@
 import { api } from "./api.ts";
+import type { ComparisonCache } from "./compareDirectories";
 import type { DirListing, FileEntry } from "./types";
 export type Kind = "local" | "remote";
 export type Options = {
@@ -10,10 +11,15 @@ export type Options = {
   list: (kind: Kind, path: string, background: boolean) => Promise<DirListing>;
   include: (file: FileEntry) => boolean;
   sync: boolean;
+  includeTarget?: (entry: FileEntry) => boolean;
+  concurrency?: number;
+  comparison?: { cache: ComparisonCache; forward: boolean };
+  onCompare?: (cached: boolean) => void;
   replace?: FileEntry;
   retryOnly?: Set<string>;
   removed?: Set<string>;
   onDone?: (id: string, error?: string) => void;
+  onWrite?: (path: string) => void;
   check: () => Promise<void>;
 };
 type Job = { id: string; src: FileEntry; dst: string; existing?: FileEntry; resume?: boolean; parents: string[] };
@@ -52,6 +58,21 @@ export async function buildJobs(
   const protocol = o.ftp ? "ftp" : "sftp";
   const digest = (kind: Kind, f: FileEntry) =>
     api.readComparisonFile(o.tab, kind === "local" ? "local" : protocol, f.path, f.size);
+  const work: Array<() => Promise<void>> = [];
+  const generation = o.comparison?.cache.generation;
+  async function identical(src: FileEntry, dst: FileEntry) {
+    if (src.size !== dst.size) return false;
+    if (src.size === 0) return true;
+    const pair: [FileEntry, FileEntry] = o.comparison?.forward ? [src, dst] : [dst, src];
+    const cache = src.modified && dst.modified ? o.comparison?.cache : undefined;
+    const cached = cache?.get(pair);
+    o.onCompare?.(!!cached);
+    if (cached) return cached.count === 0;
+    const [a, b] = await Promise.all([digest(o.from, src), digest(o.to, dst)]);
+    if (cache && generation !== undefined)
+      cache.save(pair, { count: Number(a !== b), checked: 1, scanned: 0 }, generation);
+    return a === b;
+  }
   async function visit(files: FileEntry[], base: string, parents: string[], exists: boolean, depth = 0) {
     await o.check();
     const targets = exists ? (await o.list(o.to, base, true)).entries : [];
@@ -65,6 +86,7 @@ export async function buildJobs(
       let name = safeName(src.name, o.to);
       let dst = join(base, name);
       const existing = byName.get(key(name));
+      if (o.sync && existing && o.includeTarget && !o.includeTarget(existing)) continue;
       if (planned.has(key(name))) throw Error("多个文件映射到同一目标 " + dst);
       if (o.from === o.to && (key(src.path) === key(dst) || key(dst).startsWith(key(src.path) + "/")))
         throw Error("不能复制到原位置或子目录");
@@ -80,15 +102,24 @@ export async function buildJobs(
       let resume = false;
       if (src.isDir) {
         if (depth >= 128) throw Error("目录层级过深，请确认是否存在循环链接");
-        const children = (await o.list(o.from, src.path, true)).entries;
-        if (!o.retryOnly && !children.length && !existing)
-          jobs.push({ id: "job-" + crypto.randomUUID(), src, dst, parents: [...parents, dst] });
-        await visit(children, dst, existing ? parents : [...parents, dst], !!existing, depth + 1);
+        const descend = async () => {
+          const children = (await o.list(o.from, src.path, true)).entries;
+          if (!o.sync && !o.retryOnly && !children.length && !existing)
+            jobs.push({ id: "job-" + crypto.randomUUID(), src, dst, parents: [...parents, dst] });
+          if (children.length)
+            await visit(children, dst, existing ? parents : [...parents, dst], !!existing, depth + 1);
+        };
+        if (o.sync) work.push(descend);
+        else await descend();
       } else {
         let target = existing;
         if (existing && o.sync) {
-          if (existing.size === src.size && (await digest(o.from, src)) === (await digest(o.to, existing)))
-            continue;
+          planned.add(key(name));
+          work.push(async () => {
+            if (!await identical(src, existing))
+              jobs.push({ id: "job-" + crypto.randomUUID(), src, dst, existing, parents });
+          });
+          continue;
         } else if (existing && !o.replace) {
           const choice = await resolveConflict(src, existing);
           if (
@@ -114,6 +145,19 @@ export async function buildJobs(
   }
   if (o.ftp && o.from === "remote" && o.to === "remote") throw Error("FTP 不支持服务器内复制");
   await visit(entries, o.base, [], true);
+  // A single pool spans all levels. Never hold a slot while waiting for child jobs.
+  if (o.sync) {
+    const limit = o.ftp ? 1 : Math.max(1, Math.min(6, o.concurrency ?? 3));
+    while (work.length) {
+      const batch = work.splice(Math.max(0, work.length - limit));
+      const results = await Promise.allSettled(batch.map(async task => {
+        await o.check();
+        await task();
+      }));
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    }
+    jobs.sort((a, b) => a.dst < b.dst ? -1 : a.dst > b.dst ? 1 : 0);
+  }
   return jobs;
 }
 export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
@@ -145,6 +189,7 @@ export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
       await o.check();
       if (to === "local") await api.localMkdir(dir);
       else await remote.mkdir(tab, dir);
+      o.onWrite?.(dir);
       dirs.add(dir);
     }
   }
@@ -158,7 +203,11 @@ export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
   }
   async function run({ id, src, dst, existing, resume }: Job) {
     if (src.isDir) return;
-    if (!existing || resume) return copy(id, src.path, dst, !!resume);
+    if (!existing || resume) {
+      // A failed direct copy can leave a partial file.
+      o.onWrite?.(dst);
+      return copy(id, src.path, dst, !!resume);
+    }
     // Keep the original until the replacement has finished writing.
     const parent = dst.slice(0, Math.max(dst.lastIndexOf("/"), dst.lastIndexOf("\\")) + 1);
     const tmp = parent + ".shellx-" + crypto.randomUUID();
@@ -176,6 +225,7 @@ export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
       await o.check();
       if (o.removed?.has(id)) return;
       await rename(dst, old);
+      o.onWrite?.(dst);
       try {
         await rename(tmp, dst);
       } catch (error) {

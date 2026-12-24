@@ -1,5 +1,5 @@
 import type { SessionDrop } from "./sessionFolders";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./diagnostics.ts";
 import type {
   AppSettings,
   DeviceCodeInfo,
@@ -71,7 +71,7 @@ export const api = {
     invoke<void>("ssh_resize", { tabId, cols, rows }),
   sshDisconnect: (tabId: string) => invoke<void>("ssh_disconnect", { tabId }),
 
-  sftpList: (tabId: string, path: string) => invoke<DirListing>("sftp_list", { tabId, path }),
+  sftpList: (tabId: string, path: string, background = false) => invoke<DirListing>("sftp_list", { tabId, path }, background),
   sftpMkdir: (tabId: string, path: string) => invoke<void>("sftp_mkdir", { tabId, path }),
   sftpRename: (tabId: string, oldPath: string, newPath: string) =>
     invoke<void>("sftp_rename", { tabId, oldPath, newPath }),
@@ -101,7 +101,7 @@ export const api = {
     invoke<void>("ftp_upload", { tabId, transferId, localPath, remotePath, overwrite }),
   ftpDownload: (tabId: string, remotePath: string, localPath: string, overwrite: boolean, transferId?: string) =>
     invoke<void>("ftp_download", { tabId, transferId, remotePath, localPath, overwrite }),
-  localList: (path: string) => invoke<DirListing>("local_list", { path }),
+  localList: (path: string, background = false) => invoke<DirListing>("local_list", { path }, background),
   localMkdir: (path: string) => invoke<void>("local_mkdir", { path }),
   localRename: (oldPath: string, newPath: string) => invoke<void>("local_rename", { oldPath, newPath }),
   localDelete: (path: string, isDir: boolean) => invoke<void>("local_delete", { path, isDir }),

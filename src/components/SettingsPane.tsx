@@ -903,7 +903,7 @@ export function SettingsPane({
                   <div className="settings-card-info">
                     <div className="settings-card-title">将日志信息保存为文件</div>
                     <div className="settings-card-desc">
-                      按天记录 SSH 连接、文件传输与云同步日志到本地目录。
+                      按天在本地记录连接、文件操作、差异比较、云同步和异常。诊断日志不记录终端输入输出、密码或令牌。
                     </div>
                   </div>
                 </div>

@@ -1,10 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compareDirectories, ComparisonCache } from "../src/compareDirectories.ts";
+import { compareDirectories, ComparisonCache, transferScope } from "../src/compareDirectories.ts";
 
 const file = (name, size = 1, modified = 1) => ({ name, path: name, size, modified, isDir: false });
 const dir = (path) => ({ ...file(path.split("/").at(-1)), path, isDir: true });
 const all = () => true;
+
+test("transfer refresh only reads the written folder and preserves sibling differences", async () => {
+  const cache = new ComparisonCache();
+  const left = [dir("/src/app"), dir("/src/app-old")];
+  const right = [dir("/dst/app"), dir("/dst/app-old")];
+  const reads = [];
+  let uploaded = false;
+  let result;
+  const scan = entries => compareDirectories(left, entries, all, async (_, path) => {
+    reads.push(path);
+    return { path, entries: [{ ...file("index"), path: path + "/index" }] };
+  }, async (side, entry) => {
+    reads.push(entry.path);
+    return uploaded && entry.path.includes("/app/") ? "equal" : side;
+  }, new AbortController().signal, value => { result = value; }, cache);
+  await scan(right);
+  assert.equal(result.count, 2);
+  reads.length = 0;
+  const scope = transferScope("/dst/", false);
+  assert.equal(scope.changed, false);
+  scope.record("/dst/app/index");
+  uploaded = true;
+  cache.invalidateTransfer("right", scope.affects);
+  await scan(scope.merge(right, right.map(entry => ({ ...entry, modified: 2 }))));
+  assert.deepEqual(reads.sort(), ["/dst/app", "/dst/app/index", "/src/app", "/src/app/index"]);
+  assert.deepEqual([...result.differences], [["app-old", "nested"]]);
+  assert.equal(result.count, 1);
+});
+
+test("Windows download refresh handles new files, drive roots and mixed separators", () => {
+  const scope = transferScope("C:\\", true);
+  scope.record("c:/App/a.txt");
+  scope.record("c:/new.txt");
+  assert.equal(scope.affects("C:\\app\\b.txt"), true);
+  assert.equal(scope.affects("C:\\app2"), false);
+  assert.equal(scope.affects("D:\\app"), false);
+  const added = file("C:\\new.txt");
+  assert.deepEqual(scope.merge([], [added, file("C:\\other")]), [added]);
+});
 
 test("returning from 1/1-1 reuses 2 and 3, including after refreshing only 1/1-1", async () => {
   const cache = new ComparisonCache();

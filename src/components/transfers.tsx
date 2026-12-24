@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { diagnostic } from "../diagnostics";
 import type { FileEntry } from "../types";
 import { buildJobs, type Options } from "../transferJobs";
 import { promptForm } from "./Prompt";
@@ -34,25 +36,71 @@ async function conflict(src: FileEntry, dst: FileEntry, resumable: boolean) {
   return { choice: String(data.get("choice")), all: data.has("all") };
 }
 
-export async function planTransfer(entries: FileEntry[], o: Options) {
-  const jobs = await buildJobs(entries, o, conflict);
-  if (!o.sync) return jobs;
+
+function FileSelection({ jobs, base, excluded }: {
+  jobs: Awaited<ReturnType<typeof buildJobs>>;
+  base: string;
+  excluded: Set<number>;
+}) {
+  const [top, setTop] = useState(0);
+  const [unchecked, setUnchecked] = useState(0);
+  const height = 28;
+  const start = Math.max(0, Math.floor(top / height) - 4);
+  const offset = base.replace(/[\\/]+$/, "").length + 1;
+  return (
+    <div className="diff-picker">
+      <div className="diff-files" onScroll={e => setTop(e.currentTarget.scrollTop)}>
+        <div style={{ height: jobs.length * height, paddingTop: start * height, boxSizing: "border-box" }}>
+          {jobs.slice(start, start + 26).map((job, row) => {
+            const i = start + row;
+            const path = job.dst.slice(offset);
+            return (
+              <label key={job.id} title={path} style={{ height }}>
+                <input type="checkbox" checked={!excluded.has(i)} onChange={e => {
+                  if (e.target.checked) excluded.delete(i);
+                  else excluded.add(i);
+                  setUnchecked(excluded.size);
+                }} />
+                <span>{path}</span>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+      <label>
+        <input type="checkbox" checked={!unchecked}
+          ref={el => { if (el) el.indeterminate = unchecked > 0 && unchecked < jobs.length; }}
+          onChange={e => {
+            excluded.clear();
+            if (!e.target.checked) jobs.forEach((_, i) => excluded.add(i));
+            setUnchecked(excluded.size);
+          }} />
+        全选
+      </label>
+    </div>
+  );
+}
+
+export async function planTransfer(entries: FileEntry[], o: Options, direction: string) {
+  if (!o.sync) return buildJobs(entries, o, conflict);
+  const started = performance.now();
+  let lists = 0, hashes = 0, reused = 0;
+  const jobs = await buildJobs(entries, {
+    ...o,
+    list: (...args) => { lists++; return o.list(...args); },
+    onCompare: cached => { if (cached) reused++; else hashes++; },
+  }, conflict);
+  diagnostic("TRANSFER", `preview lists=${lists} hashPairs=${hashes} reused=${reused} files=${jobs.length} ms=${Math.round(performance.now() - started)}`);
+  await o.check();
+  const title = "传输方向：" + direction;
   if (!jobs.length) {
-    await promptForm("差异同步", "此方向没有需要传输的文件。", []);
+    await promptForm(title, "没有需要传输的文件。", []);
     return [];
   }
-  const data = await promptForm(
-    "同步预览 · " + jobs.length + " 项",
-    <>
-      <div>仅传输勾选项，目标端多余的文件会保留。</div>
-      {jobs.map((job, i) => (
-        <label key={i}>
-          <input type="checkbox" name={String(i)} defaultChecked />
-          {job.existing ? "覆盖" : "新增"}　{job.dst}
-        </label>
-      ))}
-    </>,
-    ["开始同步"],
+  const excluded = new Set<number>();
+  const data = await promptForm(title,
+    <FileSelection jobs={jobs} base={o.base} excluded={excluded} />,
+    ["开始传输"],
   );
-  return jobs.filter((_, i) => data?.has(String(i)));
+  return data ? jobs.filter((_, i) => !excluded.has(i)) : [];
 }

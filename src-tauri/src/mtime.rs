@@ -46,7 +46,7 @@ pub async fn finish_sftp(
         .map_err(|err| format!("关闭远程文件失败: {err}"))?;
     let Some(time) = modified else { return Ok(()) };
     let Some(mtime) = sftp_time(time) else {
-        log_error("SFTP", &format!("修改时间超出协议范围: {path}"));
+        log_error("SFTP", "修改时间超出协议范围");
         return Ok(());
     };
     // SFTP v3 sends access and modification times together. Leave all other attributes unset.
@@ -56,8 +56,8 @@ pub async fn finish_sftp(
         mtime: Some(mtime),
         ..FileAttributes::empty()
     };
-    if let Err(err) = sftp.set_metadata(path, attrs).await {
-        log_error("SFTP", &format!("无法保留修改时间 ({path}): {err}"));
+    if sftp.set_metadata(path, attrs).await.is_err() {
+        log_error("SFTP", "SETSTAT 无法保留修改时间");
     }
     Ok(())
 }
@@ -76,8 +76,8 @@ pub fn read_ftp(stream: &mut FtpStream, path: &str) -> Option<SystemTime> {
                 })
                 .map(|stamp| stamp.and_utc().into())
         }
-        Err(err) => {
-            log_error("FTP", &format!("无法读取修改时间 ({path}): {err}"));
+        Err(_) => {
+            log_error("FTP", "MDTM 无法读取修改时间");
             None
         }
     }
@@ -92,15 +92,18 @@ pub fn set_ftp(stream: &mut FtpStream, path: &str, modified: Option<SystemTime>)
         .format("%Y%m%d%H%M%S")
         .to_string();
     let command = format!("MFMT {timestamp} {path}");
-    if let Err(err) = stream.custom_command(
-        command,
-        &[
-            Status::File,
-            Status::RequestedFileActionOk,
-            Status::CommandOk,
-        ],
-    ) {
-        log_error("FTP", &format!("无法保留修改时间 ({path}): {err}"));
+    if stream
+        .custom_command(
+            command,
+            &[
+                Status::File,
+                Status::RequestedFileActionOk,
+                Status::CommandOk,
+            ],
+        )
+        .is_err()
+    {
+        log_error("FTP", "MFMT 无法保留修改时间");
     }
 }
 

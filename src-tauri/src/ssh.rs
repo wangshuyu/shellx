@@ -198,8 +198,8 @@ impl client::Handler for SshHandler {
             key.algorithm(),
             key.fingerprint(russh::keys::HashAlg::Sha256)
         );
-        if let Err(reason) = self.verify(fingerprint).await {
-            crate::logger::log_error("SSH", &reason);
+        if self.verify(fingerprint).await.is_err() {
+            crate::logger::log_error("SSH", "主机指纹验证失败");
             return Ok(false);
         }
         Ok(true)
@@ -231,7 +231,6 @@ pub async fn establish_ssh_handle(
         ..Default::default()
     };
 
-    let addr = format!("{}:{}", config.host.trim(), config.port);
     let socket = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::net::TcpStream::connect((config.host.trim(), config.port)),
@@ -248,7 +247,7 @@ pub async fn establish_ssh_handle(
     .map_err(|e| format!("SSH 握手失败: {e}"))?;
 
     authenticate(&mut handle, config, auth).await?;
-    crate::logger::log_info("SSH", &format!("已连接 {}@{addr}", config.username.trim()));
+    crate::logger::log_info("SSH", "已连接");
     Ok(handle)
 }
 
@@ -429,6 +428,7 @@ pub async fn ssh_connect(
 
             let idle = idle_disconnect(last_input.elapsed(), &output_tail);
             if idle || exited {
+                crate::logger::log_info("SSH", if idle { "空闲连接断开" } else { "远端 Shell 退出" });
                 if idle {
                     conn.idle_disconnected
                         .store(true, std::sync::atomic::Ordering::Release);
@@ -507,13 +507,15 @@ pub async fn ssh_connect(
                         let _ = app.emit("ssh:reconnected", &emit_tab_id);
                         crate::logger::log_info(
                             "SSH",
-                            &format!("Shell 自动重连成功 ({})", conn.config.host),
+                            &format!("Shell 自动重连成功 attempt={attempts}"),
                         );
                         emit_terminal_notice(&app, &emit_tab_id, "\x1b[32m[已自动重连]\x1b[0m\r\n");
                         break;
                     }
                     Err(e) => {
-                        if attempts >= 5 || e.contains("认证") || e.contains("握手失败") {
+                        let stop = attempts >= 5 || e.contains("认证") || e.contains("握手失败");
+                        crate::logger::log_error("SSH", &format!("自动重连失败 attempt={attempts} stop={stop}"));
+                        if stop {
                             let _ = app.emit(
                                 "ssh:shell_closed",
                                 SshClosedEvent {

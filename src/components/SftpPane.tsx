@@ -1,5 +1,6 @@
 import { changePermissions } from "./FileTools";
 import { planTransfer } from "./transfers";
+import { diagnostic, errorSummary, tabRef } from "../diagnostics";
 import { runJobs } from "../transferJobs";
 import { promptForm } from "./Prompt";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -33,7 +34,7 @@ import {
 import { alignFileRows, sortEntries, type SortKey, type SortDir, type SortState } from "../fileRows";
 import { api } from "../api";
 import { FileDiffDialog, type DiffSource } from "./FileDiffDialog";
-import { compareDirectories, ComparisonCache, type Comparison, type Difference } from "../compareDirectories";
+import { compareDirectories, ComparisonCache, transferScope, type Comparison, type Difference } from "../compareDirectories";
 import type { AppSettings, ConnStatus, DirListing, FileEntry, SessionConfig, TransferProgress } from "../types";
 
 interface Props {
@@ -506,8 +507,8 @@ export function SftpPane({
 
   const listDirectory = useCallback(
     (kind: "local" | "remote", target: string, background = false) => {
-      if (kind === "local") return api.localList(target);
-      return isFtp ? api.ftpList(tabId, target, background) : api.sftpList(tabId, target);
+      if (kind === "local") return api.localList(target, background);
+      return isFtp ? api.ftpList(tabId, target, background) : api.sftpList(tabId, target, background);
     },
     [tabId, isFtp],
   );
@@ -523,6 +524,7 @@ export function SftpPane({
       return;
     }
     const controller = new AbortController();
+    const started = performance.now();
     void compareDirectories(
       localEntries, remoteEntries, includeEntry,
       (side, path) => listDirectory(side === "left" ? leftKind : rightKind, path, true),
@@ -530,7 +532,12 @@ export function SftpPane({
         const kind = side === "left" ? leftKind : rightKind;
         return api.readComparisonFile(tabId, kind === "local" ? "local" : isFtp ? "ftp" : "sftp", entry.path, entry.size);
       },
-      controller.signal, setComparison, comparisonCache, scanConcurrency, currentDirectory,
+      controller.signal, result => {
+        setComparison(result);
+        if (!result.running && !controller.signal.aborted) {
+          diagnostic("COMPARE", `done${tabRef(tabId)} differences=${result.count} checked=${result.checkedNow} dirs=${result.listedNow} reused=${result.reused} errors=${result.errors.size} ms=${Math.round(performance.now() - started)}`, result.errors.size > 0);
+        }
+      }, comparisonCache, scanConcurrency, currentDirectory,
     );
     return () => controller.abort();
   }, [compare, localEntries, remoteEntries, includeEntry, listDirectory, leftKind, rightKind,
@@ -811,7 +818,15 @@ export function SftpPane({
       if (task.current === "cancel") throw Error("已取消传输");
     };
     removedFiles.current = new Set();
+    const included = (entry: FileEntry, kind: "local" | "remote") =>
+      !matchesExcludePattern(entry.name, excludePatterns) &&
+      (!sync || ((showHidden || !isHiddenEntry(entry.name)) &&
+        !isExcluded(kind, entry.path) && !matchesExcludePattern(entry.name, globalExcludePatterns)));
+    const writes = transferScope(base, to === "local");
     const options = {
+      onWrite: writes.record,
+      concurrency: scanConcurrency,
+      comparison: compare ? { cache: comparisonCache, forward } : undefined,
       removed: removedFiles.current,
       onDone: (id: string, error?: string) => updateFile(id, { done: true, error }),
       tab: tabId,
@@ -824,19 +839,25 @@ export function SftpPane({
       replace: replaceTarget,
       list: listDirectory,
       check,
-      include: (entry: FileEntry) =>
-        !matchesExcludePattern(entry.name, excludePatterns) &&
-        (!sync || includeEntry(entry, forward ? "left" : "right")),
+      include: (entry: FileEntry) => included(entry, from),
+      includeTarget: (entry: FileEntry) => included(entry, to),
     };
     let group = "";
     let failure = "";
+    const started = performance.now();
+    const trace = `batch=${crypto.randomUUID().slice(0, 8)}${tabRef(tabId)}`;
+    let outcome = "empty_or_cancelled";
+    diagnostic("TRANSFER", `${trace} start from=${from} to=${to} mode=${sync ? "diff" : "normal"} selected=${entries.length} retry=${retryOnly?.size ?? 0}`);
     setRetry(null);
     setErr(null);
     try {
       await control("run");
-      const jobs = await planTransfer(entries, options);
+      if (sync) setActivity("正在比较差异…");
+      const jobs = await planTransfer(entries, options, forward ? "左 → 右" : "右 → 左");
       if (!jobs.length) return;
+      diagnostic("TRANSFER", `${trace} planned=${jobs.length} bytes=${jobs.reduce((n, j) => n + (j.src.isDir ? 0 : j.src.size), 0)} concurrency=${transferConcurrency}`);
       await check();
+      setActivity("传输中");
       group = crypto.randomUUID();
       const direction = from === "local" ? "upload" : "download";
       const batch: TransferGroup = {
@@ -853,6 +874,7 @@ export function SftpPane({
       setTransferMinimized(false);
       setTransferGroups((prev) => [batch, ...prev].slice(0, 50));
       const failed = await runJobs(jobs, options, transferConcurrency);
+      outcome = `finished failures=${failed.size} removed=${removedFiles.current.size}`;
       await check();
       if (failed.size) {
         retryOnly = new Set(failed.keys());
@@ -861,6 +883,8 @@ export function SftpPane({
       }
     } catch (e) {
       failure = String(e);
+      const phase = outcome.startsWith("finished") ? outcome : group ? "execution" : "planning";
+      outcome = `${phase} failed reason=${errorSummary(e instanceof Error ? e : failure)}`;
       if (replaceTarget) throw e;
       if (!failure.includes("已取消")) {
         setErr(failure);
@@ -870,17 +894,33 @@ export function SftpPane({
         });
       }
     } finally {
+      diagnostic("TRANSFER", `${trace} ${outcome} ms=${Math.round(performance.now() - started)}`, !!failure && !failure.includes("已取消"));
       if (group) {
         setTransferGroups((prev) => prev.map((g) => g.id !== group ? g : {
           ...g, done: true, error: failure || undefined,
           children: g.children.map((file) => file.done ? file : { ...file, done: true, error: failure || undefined }),
         }));
       }
-      comparisonCache.invalidate(base);
       setActivity("");
       await api.transferControl(tabId, "reset").catch(() => {});
       task.current = "idle";
-      window.dispatchEvent(new CustomEvent("shellx:refresh-sftp", { detail: { tabId } }));
+      if (writes.changed) {
+        comparisonCache.invalidateTransfer(forward ? "right" : "left", writes.affects);
+        const atDestination = () => !syncing.current &&
+          (forward ? remotePathRef : localPathRef).current === base &&
+          (forward ? rightKindRef : leftKindRef).current === to;
+        if (atDestination()) {
+          try {
+            const fresh = await listDirectory(to, base, true);
+            if (atDestination()) {
+              const setEntries = forward ? setRemoteEntries : setLocalEntries;
+              setEntries(previous => writes.merge(previous, fresh.entries));
+            }
+          } catch (e) {
+            if (atDestination()) setErr(`刷新传输结果失败：${String(e)}`);
+          }
+        }
+      }
     }
   };
   const removeFile = async (group: TransferGroup, file: TransferProgress) => {
@@ -916,6 +956,9 @@ export function SftpPane({
     </button>
   );
   const handleUploadMany = (entries: FileEntry[]) => transferBetween("local", entries);
+  const diffDisabled = !!activity || comparisonOffline || !localPath || !remotePath || loadingLocal || loadingRemote;
+  const transferDifferences = (side: "local" | "remote", entries: FileEntry[]) =>
+    transferBetween(side, entries, undefined, true);
   const handleDownloadMany = (entries: FileEntry[]) => transferBetween("remote", entries);
   const handleUpload = (entry: FileEntry) => handleUploadMany([entry]);
   const handleDownload = (entry: FileEntry) => handleDownloadMany([entry]);
@@ -1470,6 +1513,14 @@ export function SftpPane({
           </button>
           {compare && (
             <>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={onlyDifferences}
+                  onChange={(e) => setOnlyDifferences(e.target.checked)}
+                />
+                只显示差异
+              </label>
               <span className="toolbar-sep" />
               <strong
                 aria-live="polite"
@@ -1489,14 +1540,6 @@ export function SftpPane({
                         ? `${comparison.count} 项差异`
                         : "无差异"}
               </strong>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={onlyDifferences}
-                  onChange={(e) => setOnlyDifferences(e.target.checked)}
-                />
-                只显示差异
-              </label>
             </>
           )}
         </div>
@@ -2150,6 +2193,16 @@ export function SftpPane({
             >
               {ctxMenu.side === "local" ? <Upload size={13} /> : <Download size={13} />}
               {ctxTargets.length > 1 ? `传输 (${ctxTargets.length} 项)` : "传输"}
+            </button>
+          )}
+          {ctxTargets.length > 0 && (
+            <button className="ctx-item" disabled={diffDisabled} onClick={() => {
+              setCtxMenu(null);
+              void transferDifferences(ctxMenu.side, ctxTargets);
+            }}>
+              {ctxMenu.side === "local" ? <Upload size={13} /> : <Download size={13} />}
+              {leftKind === rightKind ? "仅传输差异" : contextKind === "local" ? "仅上传差异" : "仅下载差异"}
+              {ctxTargets.length > 1 && ` (${ctxTargets.length} 项)`}
             </button>
           )}
           {contextPair && (
