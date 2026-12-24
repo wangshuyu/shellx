@@ -124,6 +124,17 @@ npm run tauri build
 
 Bundled artifacts will be generated under `src-tauri/target/release/bundle/`.
 
+### Automated builds and releases
+
+Push to `main` or run [Package ShellX](https://github.com/wangshuyu/shellx/actions/workflows/release.yml) manually to download Windows x64 EXE and MSI installers from the run's Artifacts section.
+
+To publish both installers with generated release notes, push a stable tag matching the version in `src-tauri/tauri.conf.json`. For example, for version 0.1.0 run these commands at the release commit.
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ---
 
 ## Configuration & Data Storage

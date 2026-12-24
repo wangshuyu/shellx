@@ -124,6 +124,17 @@ npm run tauri build
 
 构建产物默认输出在 `src-tauri/target/release/bundle/` 目录下。
 
+### 自动打包与发布
+
+推送到 `main` 或手动运行 [Package ShellX](https://github.com/wangshuyu/shellx/actions/workflows/release.yml) 后，可在该次运行的 Artifacts 中下载 Windows x64 的 EXE 和 MSI 安装包。
+
+正式发布前，确认 `src-tauri/tauri.conf.json` 中的版本号与待发布版本一致。在对应提交上执行以下命令（以 0.1.0 为例）。构建成功后，GitHub Actions 会公开发布两个安装包并自动生成发行说明。
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ---
 
 ## 配置与数据目录
