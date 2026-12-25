@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { ChevronRight, FolderPlus, Plus, Server } from "lucide-react";
+import { ChevronRight, FolderPlus, Globe, Plus, Server } from "lucide-react";
 
 export function SessionSubmenu({ label, children }: { label: ReactNode; children: ReactNode }) {
   const popup = useRef<HTMLDivElement>(null);
@@ -24,7 +24,8 @@ export function SessionSubmenu({ label, children }: { label: ReactNode; children
   );
 }
 
-export function NewSessionMenu({ onFolder, onSession }: {
+export function NewSessionMenu({ onFolder, onSession, onGateway }: {
+  onGateway?: () => void;
   onFolder: () => void;
   onSession: () => void;
 }) {
@@ -36,6 +37,9 @@ export function NewSessionMenu({ onFolder, onSession }: {
       <button className="ctx-item" onClick={onSession}>
         <Server size={13} /> 新对话
       </button>
+      {onGateway && <button className="ctx-item" onClick={onGateway}>
+        <Globe size={13} /> 堡垒机
+      </button>}
     </SessionSubmenu>
   );
 }

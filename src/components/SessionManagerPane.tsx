@@ -34,6 +34,7 @@ interface Props {
 type SortKey = "name" | "host" | "username" | "protocol" | "port" | "group";
 
 function protocolLabel(s: SessionConfig): string {
+  if (s.protocol === "jumpserver") return "JumpServer";
   if (s.protocol === "ftp") return "FTP";
   return s.defaultMode === "sftp" ? "SFTP" : "SSH";
 }

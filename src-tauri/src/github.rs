@@ -171,13 +171,13 @@ pub struct GitHubRestoreResult {
 }
 
 #[cfg(windows)]
-mod protected_token {
+pub(crate) mod protected_token {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde::{Deserialize, Deserializer, Serializer};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
 
-    fn dpapi(data: &[u8], protect: bool) -> std::io::Result<Vec<u8>> {
+    pub(crate) fn dpapi(data: &[u8], protect: bool) -> std::io::Result<Vec<u8>> {
         let input = CRYPT_INTEGER_BLOB {
             cbData: data.len() as u32,
             pbData: data.as_ptr().cast_mut(),
@@ -669,7 +669,10 @@ pub async fn github_backup_sessions(
 ) -> Result<GitHubBackupResult, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or_else(|| AUTH_REQUIRED.to_string())?;
-    let sessions = load_raw_sessions()?;
+    let mut sessions = load_raw_sessions()?;
+    for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
+        session.password = None;
+    }
     let session_count = sessions.len();
     let now = now_unix_sec();
 
@@ -794,7 +797,10 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
     let remote = read_backup(&mut auth).await?;
-    let sessions = load_raw_sessions()?;
+    let mut sessions = load_raw_sessions()?;
+    for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
+        session.password = None;
+    }
     let settings = load_settings();
     let local_empty = sessions.is_empty() && settings.custom_groups.is_empty();
     // A restore writes sessions.json today, but its version is the original backup time.
@@ -828,10 +834,16 @@ pub async fn github_restore_sessions(
 ) -> Result<GitHubRestoreResult, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
-    let (gist_id, payload) = read_backup(&mut auth)
+    let (gist_id, mut payload) = read_backup(&mut auth)
         .await?
         .ok_or("未在 GitHub 找到 ShellX 云备份记录")?;
 
+    let local = load_raw_sessions()?;
+    for session in payload.sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
+        session.password = local.iter().find(|s| s.protocol == "jumpserver" && s.id == session.id
+            && s.host == session.host && s.username == session.username && s.port == session.port)
+            .and_then(|s| s.password.clone());
+    }
     save_raw_sessions(&payload.sessions)?;
     let decrypted = list_sessions(state)?;
     auth.gist_id = Some(gist_id);

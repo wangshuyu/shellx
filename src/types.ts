@@ -1,4 +1,4 @@
-export type Protocol = "ssh" | "ftp";
+export type Protocol = "ssh" | "ftp" | "jumpserver";
 export type TabMode = "shell" | "sftp";
 export type ConnStatus = "connecting" | "connected" | "disconnected";
 
@@ -7,6 +7,7 @@ export interface SessionConfig {
   name: string;
   group: string;
   protocol: Protocol;
+  jump?: { autoLogin: boolean; autoSync: boolean; graphical: boolean };
   defaultMode: TabMode;
   host: string;
   port: number;

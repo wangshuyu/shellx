@@ -174,3 +174,22 @@
 .sx-divider:hover {
   background: var(--accent);
 }
+.jump-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.jump-row.session-item { padding-left: 36px; font-size: 12px; }
+.jump-row svg { flex-shrink: 0; }
+.jump-row:hover, .jump-row.active { background: #80808026; }
+
+.jump-row.jump-folder { height: 29px; gap: 5px; font-size: 12px; border-radius: 5px; }
+.jump-folder span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.jump-folder small { color: var(--text-secondary); font-size: 12px; }

@@ -9,13 +9,19 @@ interface Props {
   defaultGroup?: string;
   existingGroups: string[];
   onClose: () => void;
-  onSave: (session: SessionConfig, connectNow: boolean) => Promise<void>;
+  onTest: (session: SessionConfig) => void;
+  onSave: (session: SessionConfig, connectNow: boolean, once?: string) => Promise<void>;
 }
 
-export function SessionModal({ initial, defaultGroup, existingGroups, onClose, onSave }: Props) {
+export function SessionModal({ initial, defaultGroup, existingGroups, onClose, onSave, onTest }: Props) {
   const [name, setName] = useState(initial?.name ?? "");
   const [group, setGroup] = useState(initial?.group.trim() || defaultGroup?.trim() || DEFAULT_GROUP);
-  const [protocol, setProtocol] = useState<"ssh" | "ftp">(initial?.protocol ?? "ssh");
+  const [protocol, setProtocol] = useState<SessionConfig["protocol"]>(initial?.protocol ?? "ssh");
+  const jump = protocol === "jumpserver";
+  const [remember, setRemember] = useState(!!initial?.password);
+  const [autoLogin, setAutoLogin] = useState(initial?.jump?.autoLogin ?? true);
+  const [autoSync, setAutoSync] = useState(initial?.jump?.autoSync ?? true);
+  const [graphical, setGraphical] = useState(initial?.jump?.graphical ?? true);
   const [defaultMode, setDefaultMode] = useState<"shell" | "sftp">(initial?.defaultMode ?? "shell");
   const [host, setHost] = useState(initial?.host ?? "");
   const [port, setPort] = useState(String(initial?.port ?? (initial?.protocol === "ftp" ? 21 : 22)));
@@ -50,7 +56,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
     }
   };
 
-  const handleSubmit = async (connectNow: boolean) => {
+  const handleSubmit = async (connectNow: boolean, test = false) => {
     if (!host.trim()) {
       setError("请填写主机地址");
       return;
@@ -65,26 +71,54 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
       return;
     }
 
+    let address = host.trim();
+    let servicePort = parsedPort;
+    if (jump && /^https?:\/\//i.test(address)) {
+      try {
+        const url = new URL(address);
+        if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw Error();
+        if (url.protocol === "http:" && url.origin !== "http://192.168.5.176") {
+          setError("请填写堡垒机的 HTTPS 登录地址");
+          return;
+        }
+        address = url.hostname;
+        servicePort = Number(url.port || 443);
+      } catch {
+        setError("请填写站点地址，不含账号、路径或查询参数");
+        return;
+      }
+    }
+    if (jump && (!/^[a-zA-Z0-9.-]+$/.test(address) || !address.match(/[a-zA-Z0-9]/))) {
+      setError("请填写 IP、域名或完整的 HTTPS 站点地址");
+      return;
+    }
+    if (jump) {
+      try { new URL("https://" + address + ":" + servicePort); }
+      catch { setError("堡垒机地址无效"); return; }
+    }
     setError(null);
     setSaving(true);
     try {
       const payload: SessionConfig = {
         id: initial?.id ?? "",
-        name: name.trim() || `${username.trim()}@${host.trim()}`,
+        name: name.trim() || `${username.trim()}@${address}`,
         group: group.trim() || DEFAULT_GROUP,
         protocol,
+        jump: jump ? { autoLogin, autoSync, graphical } : undefined,
         defaultMode: protocol === "ftp" ? "sftp" : defaultMode,
-        host: host.trim(),
-        port: parsedPort,
+        host: address,
+        port: servicePort,
         username: username.trim(),
-        authType: protocol === "ftp" ? "password" : authType,
-        password: protocol === "ftp" || authType === "password" ? password : undefined,
+        authType: protocol !== "ssh" ? "password" : authType,
+        password: protocol !== "ssh" || authType === "password" ? password : undefined,
         privateKeyPath: protocol === "ssh" && authType === "key" ? privateKeyPath.trim() : undefined,
         passphrase: protocol === "ssh" && authType === "key" && passphrase ? passphrase : undefined,
-        startDirectory: startDirectory.trim() || undefined,
-        startDirectoryLocal: startDirectoryLocal.trim() || undefined,
+        startDirectory: !jump && startDirectory.trim() || undefined,
+        startDirectoryLocal: !jump && startDirectoryLocal.trim() || undefined,
       };
-      await onSave(payload, connectNow);
+      if (test) return onTest(payload);
+      if (jump && !remember) payload.password = undefined;
+      await onSave(payload, connectNow, jump && !remember ? password : undefined);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -96,7 +130,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
     <div className="modal-backdrop">
       <div className="modal">
         <div className="modal-header">
-          <span>{initial?.id ? "会话属性" : "新对话（SSH / FTP）"}</span>
+          <span>{initial?.id ? "会话属性" : "新建会话"}</span>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -122,7 +156,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
                 value={group}
                 onChange={(e) => setGroup(e.target.value)}
               >
-                {existingGroups.map((g) => (
+                {[...new Set([...existingGroups, group])].map((g) => (
                   <option key={g} value={g}>{folderLabel(g)}</option>
                 ))}
               </select>
@@ -134,20 +168,33 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
               <label>协议</label>
               <select
                 value={protocol}
+                disabled={!!initial?.id && initial.protocol === "jumpserver"}
                 onChange={(e) => {
-                  const next = e.target.value as "ssh" | "ftp";
+                  const next = e.target.value as SessionConfig["protocol"];
                   setProtocol(next);
+                  if (next === "jumpserver" || jump) {
+                    setPort(next === "jumpserver" ? "443" : next === "ftp" ? "21" : "22");
+                    setPassword("");
+                    setRemember(false);
+                    setAuthType("password");
+                    if (next === "jumpserver" && username === "root") setUsername("");
+                    if (next === "jumpserver" && group === DEFAULT_GROUP) setGroup("堡垒机");
+                  }
                   if (next === "ftp" && port === "22") setPort("21");
                   if (next === "ssh" && port === "21") setPort("22");
                   if (next === "ftp") setDefaultMode("sftp");
                 }}
               >
                 <option value="ssh">SSH / SFTP</option>
+                {(!initial?.id || jump) && <option value="jumpserver">JumpServer（HTTPS）</option>}
                 <option value="ftp">FTP（传统）</option>
               </select>
             </div>
             <div className="form-field">
-              <label>默认打开视图</label>
+              {jump ? <><label>Windows 默认连接</label>
+                <select value={graphical ? "rdp" : "ssh"} onChange={e=>setGraphical(e.target.value==="rdp")}>
+                  <option value="rdp">RDP 图形桌面</option><option value="ssh">优先 SSH</option>
+                </select></> : <><label>默认打开视图</label>
               <select
                 value={protocol === "ftp" ? "sftp" : defaultMode}
                 disabled={protocol === "ftp"}
@@ -155,22 +202,32 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
               >
                 <option value="shell">Shell 终端</option>
                 <option value="sftp">SFTP / FTP 文件</option>
-              </select>
+              </select></>}
             </div>
           </div>
 
           <div className="form-row">
             <div className="form-field">
-              <label>主机地址 (IP / 域名)</label>
+              <label>{jump ? "堡垒机地址（IP / 域名 / URL）" : "主机地址 (IP / 域名)"}</label>
               <input
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value.trim();
+                  setHost(e.target.value);
+                  if (!jump) return;
+                  const same = initial?.host === "192.168.5.176" && initial.port === 443 &&
+                    /^http:\/\/192\.168\.5\.176(:80)?\/?$/i.test(value);
+                  if (initial?.password && !same) setPassword("");
+                  if (/^https?:\/\//i.test(value)) {
+                    try { setPort(new URL(value).port || "443"); } catch { /* still typing */ }
+                  }
+                }}
                 placeholder="192.168.1.10"
               />
             </div>
             <div className="form-field">
               <label>端口</label>
-              <input value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" />
+              <input value={port} disabled={jump && /^https?:\/\//i.test(host.trim())} onChange={(e) => { setPort(e.target.value); if (jump && initial?.password) setPassword(""); }} placeholder="22" />
             </div>
           </div>
 
@@ -180,30 +237,30 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
               <input
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="root"
+                placeholder={jump ? "堡垒机账号" : "root"}
               />
             </div>
             <div className="form-field">
-              <label>认证方式</label>
+              {jump ? <><label>连接方式</label><input disabled value="HTTPS API 登录" /></> : <><label>认证方式</label>
               <select
-                value={protocol === "ftp" ? "password" : authType}
+                value={protocol !== "ssh" ? "password" : authType}
                 disabled={protocol === "ftp"}
                 onChange={(e) => setAuthType(e.target.value as "password" | "key")}
               >
                 <option value="password">密码认证</option>
                 <option value="key">私钥文件</option>
-              </select>
+              </select></>}
             </div>
           </div>
 
-          {protocol === "ftp" || authType === "password" ? (
+          {protocol !== "ssh" || authType === "password" ? (
             <div className="form-field">
               <label>密码</label>
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="输入登录密码"
+                placeholder={jump ? "可留空，打开网页后登录" : "输入登录密码"}
               />
             </div>
           ) : (
@@ -233,7 +290,16 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
             </>
           )}
 
-          <div className="form-field">
+          {jump ? <>
+            {/^http:\/\/192\.168\.5\.176(:80)?\/?$/i.test(host.trim()) &&
+              <small>该站点会跳转到 HTTPS，将使用 443 端口连接。</small>}
+            <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+              <label><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)} /> 记住密码</label>
+              <label><input type="checkbox" checked={autoLogin} onChange={e=>setAutoLogin(e.target.checked)} /> 自动登录</label>
+              <label><input type="checkbox" checked={autoSync} onChange={e=>setAutoSync(e.target.checked)} /> 自动同步资产</label>
+            </div>
+            <small>密码仅在本机加密保存。验证码和 MFA 可切换网页登录。{!remember && password && " 当前密码仅供测试和本次连接使用。"}</small>
+          </> : <><div className="form-field">
             <label>远程初始目录（可选）</label>
             <input
               value={startDirectory}
@@ -254,10 +320,11 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
                 浏览
               </button>
             </div>
-          </div>
+          </div></>}
         </div>
 
         <div className="modal-footer">
+          {jump && <button className="btn" onClick={()=>handleSubmit(true,true)} disabled={saving}>测试连接</button>}
           <button className="btn" onClick={onClose} disabled={saving}>
             取消
           </button>

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useJumpDirectory, type JumpControls } from "./JumpDirectory";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -6,6 +7,8 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
+  Globe,
+  RefreshCw,
   Pencil,
   Play,
   Server,
@@ -18,6 +21,8 @@ import { api } from "../api";
 import type { SessionConfig } from "../types";
 
 interface Props {
+  jump?: JumpControls;
+  onAddGateway: (group?: string) => void;
   width: number;
   sessions: SessionConfig[];
   groups: string[];
@@ -38,6 +43,7 @@ type SidebarMenu =
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
+  jump, onAddGateway,
   width,
   sessions,
   groups,
@@ -53,6 +59,23 @@ export function SessionSidebar({
 }: Props) {
   const [keyword, setKeyword] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const gateway = jump?.gateway;
+  const directory = useJumpDirectory(jump, keyword);
+  const [folded, setFolded] = useState(false);
+  const [searchCollapsed, setSearchCollapsed] = useState<Record<string,boolean>>({});
+  const [searchFolded, setSearchFolded] = useState(false);
+  const gatewayExpanded = keyword.trim() ? !searchFolded : !folded;
+  const gatewayRow = useRef<HTMLDivElement>(null);
+  const isGateway = (item:SessionConfig) => item.protocol === "jumpserver" && gateway?.config.id === item.id;
+  useEffect(() => {
+    if (!gateway) return;
+    setFolded(false);
+    setKeyword("");
+    const group = gateway.config.group.trim() || DEFAULT_GROUP;
+    setCollapsed(prev => ({...prev, [group]:false}));
+    const frame = requestAnimationFrame(()=>gatewayRow.current?.scrollIntoView({block:"nearest"}));
+    return () => cancelAnimationFrame(frame);
+  }, [gateway?.profile]);
   const [menu, setMenu] = useState<SidebarMenu | null>(null);
   const [renaming, setRenaming] = useState<{ session: SessionConfig; value: string } | null>(null);
 
@@ -181,9 +204,11 @@ export function SessionSidebar({
       if (q && !folderLabel(group).toLowerCase().includes(q)) continue;
       if (!map.has(group)) map.set(group, []);
     }
-    for (const s of sessions) {
+    const listSessions = gateway?.test && !sessions.some(s => s.id === gateway.config.id)
+      ? [gateway.config, ...sessions] : sessions;
+    for (const s of listSessions) {
       if (
-        q &&
+        q && !(gateway?.config.id === s.id && directory.count > 0) &&
         !s.name.toLowerCase().includes(q) &&
         !s.host.toLowerCase().includes(q) &&
         !folderLabel(s.group).toLowerCase().includes(q)
@@ -203,7 +228,7 @@ export function SessionSidebar({
       }
     }
     return entries;
-  }, [sessions, groups, keyword, dragging]);
+  }, [sessions, groups, keyword, dragging, gateway, directory.count]);
 
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -220,6 +245,7 @@ export function SessionSidebar({
 
   const renderNewSubmenu = (targetGroup?: string) => (
     <NewSessionMenu
+      onGateway={() => {setMenu(null); onAddGateway(targetGroup);}}
       onFolder={() => {
         setMenu(null);
         onManageGroups({ kind: "create" });
@@ -232,16 +258,17 @@ export function SessionSidebar({
   );
 
   const toggleGroup = (group: string) => {
-    setCollapsed((prev) => ({ ...prev, [group]: prev[group] !== true }));
+    const toggle = keyword.trim() ? setSearchCollapsed : setCollapsed;
+    toggle((prev) => ({ ...prev, [group]: prev[group] !== true }));
   };
 
   return (
-    <aside className="sidebar" style={{ width }}>
+    <aside className="sidebar" style={{ width, position:"relative" }}>
       <div className="sidebar-search">
         <input
           value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-          placeholder="搜索名称 / IP / 文件夹..."
+          onChange={(e) => { setKeyword(e.target.value); setSearchFolded(false); setSearchCollapsed({}); }}
+          placeholder="搜索会话 / 资产 / IP / 文件夹…"
         />
       </div>
 
@@ -263,7 +290,7 @@ export function SessionSidebar({
           </div>
         ) : (
           grouped.map(([group, items]) => {
-            const isCollapsed = collapsed[group] === true;
+            const isCollapsed = (keyword.trim() ? searchCollapsed : collapsed)[group] === true;
             return (
               <div
                 key={group}
@@ -288,30 +315,42 @@ export function SessionSidebar({
 
                 {!isCollapsed &&
                   items.map((item) => (
+                    <Fragment key={item.id}>
                     <div
-                      key={item.id}
+                      ref={isGateway(item) ? gatewayRow : undefined}
+                      style={item.protocol==="jumpserver" ? {paddingLeft:2,gap:4} : undefined}
                       className={dragging === item.id ? "session-item drag-source" : "session-item"}
                       data-session-id={item.id}
                       data-insert={drop?.anchorId === item.id ? (drop.after ? "after" : "before") : undefined}
-                      onPointerDown={(event) => startDrag(event, item)}
-                      onDoubleClick={() => onConnect(item)}
+                      onPointerDown={(event) => { if(item.id) startDrag(event, item); }}
+                      onDoubleClick={() => {if (isGateway(item)) {setFolded(false); jump?.home();} else onConnect(item);}}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (!item.id) {onEdit(item);return;}
                         setMenu({ kind: "session", x: e.clientX, y: e.clientY, session: item });
                       }}
                       title={`双击连接 ${item.username}@${item.host}:${item.port}，拖拽排序或移动到其他文件夹，右键管理`}
                     >
-                      <Server
+                      {item.protocol === "jumpserver" ? <>
+                        <button className="icon-btn" style={{width:16,flexShrink:0}}
+                          aria-expanded={isGateway(item) && gatewayExpanded}
+                          title={isGateway(item) ? "展开或收起资产" : "连接堡垒机"}
+                          onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
+                          onClick={()=>{if (!isGateway(item)) onConnect(item); else if (keyword.trim()) setSearchFolded(v=>!v); else setFolded(v=>!v);}}>
+                          {isGateway(item) && gatewayExpanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+                        </button>
+                        <Globe size={14} color="var(--accent)" style={{flexShrink:0}}/>
+                      </> : <Server
                         size={14}
                         style={{
                           color: item.protocol === "ftp" ? "#f59e0b" : "var(--accent)",
                           flexShrink: 0,
                         }}
-                      />
+                      />}
                       <div className="session-meta">
                         <div className="session-name">
-                          {item.name}
+                          {item.name}{item.protocol === "jumpserver" && <small style={{color:"var(--accent)"}}> · JumpServer</small>}
                           {item.protocol === "ftp" && (
                             <span
                               style={{
@@ -328,7 +367,20 @@ export function SessionSidebar({
                           )}
                         </div>
                       </div>
+                      {isGateway(item) && <>
+                        <span className="group-count">{directory.count}</span>
+                        <button className="icon-btn" title="刷新授权资产" disabled={directory.busy}
+                          onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
+                          onClick={()=>{setFolded(false);setSearchFolded(false);void directory.refresh();}}>
+                          <RefreshCw size={13}/>
+                        </button>
+                      </>}
                     </div>
+                    {isGateway(item) && gatewayExpanded && <>
+                      {gateway?.test && <button className="btn" onClick={()=>onEdit(gateway.config)}>测试中 · 返回编辑并保存</button>}
+                      {directory.rows}
+                    </>}
+                    </Fragment>
                   ))}
               </div>
             );
@@ -336,6 +388,7 @@ export function SessionSidebar({
         )}
       </div>
 
+      {jump && directory.overlay}
       {menu && (
         <div
           className="ctx-menu"
@@ -350,6 +403,7 @@ export function SessionSidebar({
                 onClick={() => {
                   const target = menu.session;
                   setMenu(null);
+                  if (isGateway(target)) setFolded(false);
                   onConnect(target);
                 }}
               >
@@ -365,9 +419,19 @@ export function SessionSidebar({
                 }}
               >
                 <ExternalLink size={13} />
-                新窗口打开
+                {menu.session.protocol === "jumpserver" ? "重新登录" : "新窗口打开"}
               </button>
               <div className="ctx-sep" />
+              {isGateway(menu.session) && <>
+                <button className="ctx-item" disabled={directory.busy} onClick={()=>{setMenu(null);setFolded(false);void directory.refresh();}}>
+                  <RefreshCw size={13}/>刷新资产
+                </button>
+                {directory.hasTree && <button className="ctx-item" onClick={()=>{setMenu(null);directory.toggleFlat();}}>
+                  {directory.flat ? "显示授权树" : "显示全部资产"}
+                </button>}
+                {gateway?.apiId && jump?.useWeb && <button className="ctx-item" onClick={()=>{setMenu(null);jump.useWeb?.();}}>切换到网页登录</button>}
+                {(gateway?.apiId || gateway?.deferred) && jump?.logout && <button className="ctx-item" onClick={()=>{setMenu(null);jump.logout?.();}}>断开堡垒机</button>}
+              </>}
               {renderNewSubmenu(menu.session.group.trim() || DEFAULT_GROUP)}
               <div className="ctx-sep" />
               <button

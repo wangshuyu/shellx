@@ -29,9 +29,11 @@ pub struct SessionConfig {
     pub id: String,
     pub name: String,
     pub group: String,
-    /// "ssh" | "ftp"
+    /// "ssh" | "ftp" | "jumpserver"
     #[serde(default = "default_protocol")]
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<JumpOptions>,
     /// "shell" | "sftp"
     #[serde(default = "default_mode")]
     pub default_mode: String,
@@ -45,6 +47,14 @@ pub struct SessionConfig {
     pub passphrase: Option<String>,
     pub start_directory: Option<String>,
     pub start_directory_local: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JumpOptions {
+    pub auto_login: bool,
+    pub auto_sync: bool,
+    pub graphical: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,8 +187,31 @@ fn active_key(state: &MasterKeyState) -> Result<Option<[u8; 32]>, String> {
     Ok(*guard)
 }
 
+fn local_jump_passwords(sessions: &mut [SessionConfig], protect: bool) -> Result<(), String> {
+    for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
+        let Some(password) = session.password.as_mut().filter(|p| !p.is_empty()) else { continue };
+        #[cfg(windows)]
+        {
+            use base64::engine::general_purpose::STANDARD;
+            use crate::github::protected_token::dpapi;
+            if protect {
+                let bytes = dpapi(password.as_bytes(), true).map_err(|e| e.to_string())?;
+                *password = format!("dpapi:{}", STANDARD.encode(bytes));
+            } else if let Some(encoded) = password.strip_prefix("dpapi:") {
+                let bytes = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+                *password = String::from_utf8(dpapi(&bytes, false).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        #[cfg(not(windows))]
+        if protect { return Err("请先开启主控密码再记住堡垒机密码".into()); }
+    }
+    Ok(())
+}
+
 fn decrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> Result<Vec<SessionConfig>, String> {
     let Some(k) = key else {
+        local_jump_passwords(&mut sessions, false)?;
         return Ok(sessions);
     };
     for s in &mut sessions {
@@ -194,6 +227,7 @@ fn decrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> 
 
 fn encrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> Result<Vec<SessionConfig>, String> {
     let Some(k) = key else {
+        local_jump_passwords(&mut sessions, true)?;
         return Ok(sessions);
     };
     for s in &mut sessions {
@@ -304,7 +338,7 @@ pub fn remove_master_password(
     }
 
     let plain_sessions = decrypt_sessions(load_raw_sessions()?, Some(derived))?;
-    save_raw_sessions(&plain_sessions)?;
+    save_raw_sessions(&encrypt_sessions(plain_sessions, None)?)?;
 
     let meta_path = master_key_meta_path()?;
     if meta_path.exists() {
@@ -372,6 +406,9 @@ pub fn delete_session(
     sessions.retain(|s| s.id != id);
     let to_save = encrypt_sessions(sessions.clone(), key)?;
     save_raw_sessions(&to_save)?;
+    if let Ok(path) = crate::jump_api::cache_path(&id) {
+        let _ = std::fs::remove_file(path);
+    }
     Ok(sessions)
 }
 
@@ -631,6 +668,19 @@ mod group_tests {
             "port": 22, "username": "test", "authType": "password", "password": "enc:test"
         }))
         .unwrap()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn jump_password_roundtrip() {
+        let mut item = session("jump");
+        item.protocol = "jumpserver".into();
+        item.password = Some("sample-test-only".into());
+        for key in [None, Some([7u8; 32])] {
+            let stored = encrypt_sessions(vec![item.clone()], key).unwrap();
+            assert!(!serde_json::to_string(&stored).unwrap().contains("sample-test-only"));
+            assert_eq!(decrypt_sessions(stored, key).unwrap(), vec![item.clone()]);
+        }
     }
 
     #[test]

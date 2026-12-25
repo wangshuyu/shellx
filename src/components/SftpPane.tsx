@@ -1187,7 +1187,7 @@ export function SftpPane({
     if (entry.isDir) return;
     const kind = side === "local" ? leftKind : rightKind;
     try {
-      await api.openInEditor(tabId, kind, session.protocol, entry.path);
+      await api.openInEditor(tabId, kind, isFtp ? "ftp" : "ssh", entry.path);
     } catch (e) {
       if (side === "local") setLocalError(String(e));
       else setRemoteError(`打开外部编辑器失败: ${e}`);

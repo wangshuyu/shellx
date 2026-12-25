@@ -1,9 +1,13 @@
+import { JumpHome } from "./components/JumpHome";
+import type { Gateway, JumpSession } from "./components/JumpDirectory";
+import { JumpServerPane } from "./components/JumpServerPane";
 import { compareGroups, DEFAULT_GROUP, type SessionDrop } from "./sessionFolders";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
+  Globe,
   Columns2,
   Copy,
   FolderOpen,
@@ -38,6 +42,7 @@ const DEFAULT_SPLIT_RATIO = 50;
 const DEFAULT_BOTTOM_PANEL_HEIGHT = 200;
 const MIN_BOTTOM_PANEL_HEIGHT = 110;
 const SETTINGS_TAB_ID = "__shellx_settings__";
+const JUMP_ID = "__jumpserver__";
 const MANAGER_TAB_ID = "__shellx_manager__";
 
 const LEGACY_KEYS = [
@@ -206,6 +211,10 @@ export default function App() {
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
   const [showOnStartup, setShowOnStartup] = useState(false);
+  const [jumpSessions, setJumpSessions] = useState<JumpSession[]>([]);
+  const [gateway, setGateway] = useState<Gateway | null>(null);
+  const jumpOpen = !!gateway;
+  const gateways = sessions.filter(s => s.protocol === "jumpserver");
   const [managerTabOpen, setManagerTabOpen] = useState(false);
   const [settingsTabOpen, setSettingsTabOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsTab>("general");
@@ -424,7 +433,31 @@ export default function App() {
 
   const isSettingsActive = settingsTabOpen && activeTabId === SETTINGS_TAB_ID;
   const isManagerActive = managerTabOpen && activeTabId === MANAGER_TAB_ID;
-  const isSpecialTabActive = isSettingsActive || isManagerActive;
+  const jumpAsset = jumpSessions.find(s => JUMP_ID + s.id === activeTabId);
+  const isJumpActive = jumpOpen && (activeTabId === JUMP_ID || !!jumpAsset);
+  const jumpHidden = modalOpen || resizingSidebar || !!tabMenu || locked !== false;
+  const showJumpDirectory = useCallback(() => {
+    setSidebarOpen(true);
+    setActiveTabId(current => {
+      if (!gateway?.apiId || !jumpSessions.length) return JUMP_ID;
+      return jumpSessions.some(s => JUMP_ID + s.id === current) ? current : JUMP_ID + jumpSessions[jumpSessions.length - 1].id;
+    });
+  }, [gateway?.apiId, jumpSessions]);
+
+  const closeAsset = (id: string) => {
+    setJumpSessions(prev => prev.filter(s => s.id !== id));
+    if (jumpAsset?.id === id) {
+      const index = jumpSessions.indexOf(jumpAsset);
+      const next = jumpSessions[index + 1] ?? jumpSessions[index - 1];
+      setActiveTabId(next ? JUMP_ID + next.id : JUMP_ID);
+      if (!next) setSidebarOpen(true);
+    }
+  };
+  const closeJump = () => {
+    setGateway(null);
+    if (isJumpActive) setActiveTabId(tabs[tabs.length - 1]?.tabId ?? (managerTabOpen ? MANAGER_TAB_ID : settingsTabOpen ? SETTINGS_TAB_ID : null));
+  };
+  const isSpecialTabActive = isJumpActive || isSettingsActive || isManagerActive;
 
   const activeTab = useMemo(
     () => (isSpecialTabActive ? null : (tabs.find((t) => t.tabId === activeTabId) ?? null)),
@@ -487,7 +520,36 @@ export default function App() {
     api.patchAppSettings({ customGroups: cleaned, backupDirty: false }).catch(console.error);
   };
 
+  const addGateway = (group?: string) => {
+    setEditingSession({id:"", name:"", group:group || "堡垒机", protocol:"jumpserver", authType:"password",
+      host:gateways.length ? "" : "192.168.5.176", port:443, username:"", defaultMode:"shell"});
+    setModalOpen(true);
+  };
+
+  const openGateway = useCallback((config: SessionConfig, fresh = false, test = false) => {
+    if (!fresh && gateway && !gateway.test && gateway.config.id === config.id && config.id) {
+      showJumpDirectory();
+      return;
+    }
+    if (jumpSessions.length) {
+      void message("请先关闭已连接的资产标签，再切换或重新登录堡垒机。");
+      return;
+    }
+    let origin: string;
+    try { origin = new URL("https://" + config.host + ":" + config.port).origin; }
+    catch { void message("堡垒机地址无效，请编辑会话"); return; }
+    setGateway({config, origin, profile: fresh || !config.id ? crypto.randomUUID() : config.id,
+      deferred: !fresh && !test && !!config.id && !!config.jump?.autoLogin && !!config.password,
+      test, temporary: test || fresh || !config.id});
+    setSidebarOpen(true);
+    setActiveTabId(JUMP_ID);
+  }, [gateway, jumpSessions.length, showJumpDirectory]);
+
   const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false) => {
+    if (session.protocol === "jumpserver") {
+      openGateway(session, forceNew);
+      return;
+    }
     if (!forceNew) {
       const existing = tabs.find((t) => t.session.id === session.id);
       if (existing) {
@@ -545,7 +607,7 @@ export default function App() {
     const newTab = createSessionTab(resolved);
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
-  }, [tabs, markBackupDirty]);
+  }, [tabs, markBackupDirty, openGateway]);
 
   const switchMode = useCallback((tabId: string, mode: TabMode) => {
     setSplitView(false);
@@ -780,7 +842,10 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeTab, activeTabId, groupAction, locked, openManagerTab, switchMode, toggleSplitView, reconnectTab, reconnectSplitPane, splitView]);
 
-  const handleSaveSession = async (session: SessionConfig, connectNow: boolean) => {
+  const handleSaveSession = async (session: SessionConfig, connectNow: boolean, once?: string) => {
+    if (jumpSessions.length && (gateway?.test || session.id === gateway?.config.id || (connectNow && session.protocol === "jumpserver"))) {
+      throw new Error("请先关闭资产标签，再更改或切换堡垒机。");
+    }
     const updated = await api.upsertSession(session);
     setSessions(updated);
     markBackupDirty();
@@ -791,6 +856,11 @@ export default function App() {
     const saved =
       updated.find((s) => s.id === session.id) ?? updated[updated.length - 1] ?? session;
 
+    if (gateway && (saved.id === gateway.config.id || (!gateway.config.id && saved.protocol === "jumpserver"))) closeJump();
+    if (saved.protocol === "jumpserver") {
+      if (connectNow) openGateway(once ? {...saved, password:once} : saved, !!once || saved.id === gateway?.config.id);
+      return;
+    }
     // Sync updated properties to any already-open tabs for this session
     if (saved.id) {
       setTabs((prev) =>
@@ -827,6 +897,10 @@ export default function App() {
   };
 
   const handleDelete = async (session: SessionConfig) => {
+    if (session.id === gateway?.config.id && jumpSessions.length) {
+      await message("请先关闭该堡垒机的资产标签。");
+      return;
+    }
     const confirmed = await ask(`确定删除会话「${session.name}」吗？`, {
       title: "确认删除",
       kind: "warning",
@@ -835,6 +909,7 @@ export default function App() {
     });
     if (!confirmed) return;
     const updated = await api.deleteSession(session.id);
+    if (session.id === gateway?.config.id) closeJump();
     setSessions(updated);
     markBackupDirty();
   };
@@ -918,7 +993,7 @@ export default function App() {
             <button
               type="button"
               className={`activity-btn ${sidebarOpen ? "active" : ""}`}
-              onClick={() => setSidebarOpen((v) => !v)}
+              onClick={() => setSidebarOpen(v => !v)}
               title={sidebarOpen ? "隐藏会话列表 (Alt+B)" : "显示会话列表 (Alt+B)"}
               aria-pressed={sidebarOpen}
             >
@@ -966,9 +1041,25 @@ export default function App() {
           </div>
         </nav>
 
-        {sidebarOpen && (
-          <>
+        <div style={{display: sidebarOpen ? "contents" : "none"}}>
             <SessionSidebar
+              onAddGateway={addGateway}
+              jump={gateway ? {
+                gateway, active: jumpAsset?.id ?? null, home: showJumpDirectory,
+                authenticate: () => {
+                  setGateway(prev => prev?.profile === gateway.profile ? {...prev, deferred:false} : prev);
+                  setActiveTabId(JUMP_ID);
+                },
+                logout: jumpSessions.length ? undefined : closeJump,
+                useWeb: jumpSessions.length ? undefined : () => {
+                  setGateway({...gateway, web:true, apiId:undefined});
+                  setActiveTabId(JUMP_ID);
+                },
+                open: session => {
+                  setJumpSessions(prev => prev.some(s => s.id === session.id) ? prev : [...prev, session]);
+                  setActiveTabId(JUMP_ID + session.id);
+                }
+              } : undefined}
               width={sidebarWidth}
               sessions={sessions}
               groups={existingGroups}
@@ -992,8 +1083,7 @@ export default function App() {
               onDoubleClick={resetSidebarWidth}
               title="拖动调整左侧目录宽度，双击恢复默认宽度"
             />
-          </>
-        )}
+        </div>
 
         <main className="workspace">
           <div className="workspace-main">
@@ -1037,6 +1127,26 @@ export default function App() {
               </div>
             ))}
 
+            {jumpOpen && !gateway?.apiId && !gateway?.deferred && (
+              <div className={`host-tab ${activeTabId === JUMP_ID ? "active" : ""}`}
+                onClick={() => setActiveTabId(JUMP_ID)}
+                onAuxClick={e => { if (e.button === 1 && !jumpSessions.length) closeJump(); }}>
+                <Globe size={13} className="host-tab-icon" />
+                <span className="host-tab-title">{gateway?.config.name || "JumpServer"}</span>
+                <button className="icon-btn" disabled={!!jumpSessions.length} title={jumpSessions.length ? "请先关闭资产标签" : "关闭 JumpServer"}
+                  onClick={e => { e.stopPropagation(); closeJump(); }}>
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+            {jumpSessions.map(s => (
+              <div key={s.id} className={`host-tab ${jumpAsset === s ? "active" : ""}`}
+                onClick={() => setActiveTabId(JUMP_ID + s.id)}
+                onAuxClick={e => { if (e.button === 1) closeAsset(s.id); }}>
+                <Globe size={13} /><span className="host-tab-title" title={s.protocol.toUpperCase() + " · " + s.address}>{s.name || s.address}</span>
+                <button className="icon-btn" title="关闭资产" onClick={e => {e.stopPropagation(); closeAsset(s.id);}}><X size={12}/></button>
+              </div>
+            ))}
             {managerTabOpen && (
               <div
                 key={MANAGER_TAB_ID}
@@ -1315,6 +1425,15 @@ export default function App() {
           </div>
         )}
 
+        {(gateway?.apiId || gateway?.deferred) && activeTabId === JUMP_ID && (
+          <div style={{flex:1,display:"grid",placeItems:"center",color:"var(--text-secondary)"}}>
+            从左侧目录选择资产
+          </div>
+        )}
+        {gateway && <JumpHome key={gateway.profile} gateway={gateway} hasAssets={!!jumpSessions.length}
+          active={activeTabId === JUMP_ID} hidden={jumpHidden}
+          change={update=>setGateway(prev => prev?.profile === gateway.profile ? {...prev, ...update} : prev)} />}
+        {gateway && jumpSessions.map(s => <JumpServerPane gateway={gateway} key={s.id} session={s} active={s === jumpAsset} hidden={jumpHidden} />)}
         <SessionManagerPane
           onImport={async (items) => {
             setSessions(await api.importSessions(items));
@@ -1408,6 +1527,11 @@ export default function App() {
             setModalOpen(false);
             setEditingSession(null);
             setNewSessionGroup(undefined);
+          }}
+          onTest={config => {
+            if (jumpSessions.length) { void message("请先关闭资产标签再测试连接"); return; }
+            setModalOpen(false);
+            openGateway(config, true, true);
           }}
           onSave={handleSaveSession}
         />

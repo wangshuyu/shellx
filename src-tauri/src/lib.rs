@@ -1,3 +1,5 @@
+mod jumpserver;
+mod jump_api;
 mod transfer;
 mod updater;
 mod ftp;
@@ -80,12 +82,21 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
+            jumpserver::jumpserver,
+            jumpserver::jump_assets,
+            jump_api::jump_login,
+            jump_api::jump_logout,
+            jump_api::jump_cache,
+            jump_api::jump_directory,
             store::list_sessions,
             store::upsert_session,
             store::import_sessions,
