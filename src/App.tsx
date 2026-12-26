@@ -13,11 +13,10 @@ import {
   Columns2,
   Copy,
   FolderOpen,
-  LayoutList,
+  MonitorCog,
   Lock,
   Plus,
   RotateCw,
-  Server,
   Settings,
   SquarePlus,
   Terminal as TerminalIcon,
@@ -1079,7 +1078,11 @@ export default function App() {
               title={sidebarOpen ? "隐藏会话列表 (Alt+B)" : "显示会话列表 (Alt+B)"}
               aria-pressed={sidebarOpen}
             >
-              <Server size={20} strokeWidth={1.7} absoluteStrokeWidth />
+              <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+                <rect x="2" y="3" width="18" height="16" rx="2.5" stroke="currentColor" strokeWidth="1.7" />
+                <path d="M8 3v16" stroke="currentColor" strokeWidth="1.7" />
+                {sidebarOpen && <path d="M8 3H4.5A2.5 2.5 0 0 0 2 5.5v11A2.5 2.5 0 0 0 4.5 19H8Z" fill="currentColor" opacity=".38" />}
+              </svg>
             </button>
             <button
               type="button"
@@ -1088,7 +1091,7 @@ export default function App() {
               title="会话管理 (Alt+O)"
               aria-pressed={isManagerActive}
             >
-              <LayoutList size={22} strokeWidth={1.7} absoluteStrokeWidth />
+              <MonitorCog size={22} strokeWidth={1.7} absoluteStrokeWidth />
             </button>
             <button
               type="button"
@@ -1268,7 +1271,7 @@ export default function App() {
                   }
                 }}
               >
-                <LayoutList size={13} className="host-tab-icon" />
+                <MonitorCog size={13} className="host-tab-icon" />
                 <span className="host-tab-title">会话管理</span>
                 <button
                   className="icon-btn"
@@ -1588,7 +1591,7 @@ export default function App() {
             </p>
             <div style={{ display: "flex", gap: 10 }}>
               <button className="btn" onClick={openManagerTab}>
-                <LayoutList size={14} />
+                <MonitorCog size={14} />
                 会话管理 (Alt+O)
               </button>
               <button
