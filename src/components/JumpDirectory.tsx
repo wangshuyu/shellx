@@ -282,20 +282,20 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       <div className="modal-footer"><button className="btn" onClick={()=>choose(undefined)}>取消</button></div>
     </div>
   </div>;
-  const favoriteRows: ReactNode[] = [];
+  const favoriteRows = new Map<string, ReactNode>();
   for (const key of favorites) {
     const id = favoriteGatewayId(key);
     if (!id) continue;
     const asset = live.get(key);
     if (asset) {
-      favoriteRows.push(assetRow(asset, 0, true));
+      favoriteRows.set(key, assetRow(asset, 0, true));
       continue;
     }
     const owner = saved.sessions.find(s => s.protocol === "jumpserver" && s.id === id);
     if (!owner) continue;
     const current = canFavorite && config.id === id;
     const label = saved.names[key] || owner.name + " · 收藏资产";
-    favoriteRows.push(<div className="favorite-row" key={key}>
+    favoriteRows.set(key, <div className="favorite-row" key={key}>
       <button className="jump-row session-item" style={{paddingLeft:26}} disabled={!!current && busy}
         title={label + " · " + owner.name}
         onClick={() => {

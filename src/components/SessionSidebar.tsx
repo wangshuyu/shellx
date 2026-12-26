@@ -15,7 +15,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { compareGroups, DEFAULT_GROUP, folderLabel, type SessionDrop } from "../sessionFolders";
+import { compareGroups, DEFAULT_GROUP, folderLabel, reorderFavorite, type SessionDrop } from "../sessionFolders";
 import { NewSessionMenu } from "./SessionSubmenu";
 import type { GroupAction } from "./GroupManager";
 import { api } from "../api";
@@ -38,6 +38,7 @@ interface Props {
   favorites: string[];
   favoriteAssetNames: Record<string,string>;
   saveFavoriteNames: (names: Record<string,string>) => void;
+  onReorderFavorites: (keys: string[]) => void;
   onToggleFavorite: (key: string) => void;
   jump?: JumpControls;
   onAddGateway: (group?: string) => void;
@@ -64,7 +65,7 @@ type SidebarMenu =
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
-  jump, onAddGateway, collapsedGroups, onCollapsedChange, favorites, onToggleFavorite, favoriteAssetNames, saveFavoriteNames,
+  jump, onAddGateway, collapsedGroups, onCollapsedChange, favorites, onToggleFavorite, onReorderFavorites, favoriteAssetNames, saveFavoriteNames,
   width,
   sessions,
   groups,
@@ -85,7 +86,7 @@ export function SessionSidebar({
   };
   const gateway = jump?.gateway;
   const favoriteKeys = useMemo(() => new Set(favorites), [favorites]);
-  const favoriteSessions = sessions.filter(s => favoriteKeys.has("session:" + s.id));
+  const favoriteSessions = new Map(sessions.filter(s => favoriteKeys.has("session:" + s.id)).map(s => ["session:" + s.id, s]));
   const star = (key: string) => {
     const saved = favoriteKeys.has(key);
     return <button className="icon-btn favorite-star" aria-label={saved ? "取消收藏" : "添加到收藏"}
@@ -96,7 +97,7 @@ export function SessionSidebar({
   };
   const directory = useJumpDirectory(jump, keyword, favoriteKeys, star,
     { sessions, onConnect: onConnectFavoriteGateway, names: favoriteAssetNames, saveNames: saveFavoriteNames });
-  const favoriteCount = favoriteSessions.length + directory.favoriteRows.length;
+  const favoriteCount = favoriteSessions.size + directory.favoriteRows.size;
   const [folded, setFolded] = useState(false);
   const [searchCollapsed, setSearchCollapsed] = useState<Record<string,boolean>>({});
   const favoritesClosed = keyword.trim() ? searchCollapsed[FAVORITES] : collapsedGroups.includes(FAVORITES);
@@ -166,12 +167,14 @@ export function SessionSidebar({
     }
   };
 
-  const startDrag = (event: React.PointerEvent<HTMLDivElement>, session: SessionConfig) => {
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>, sourceItem: SessionConfig | string) => {
     if (moving || event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
-    const item: HTMLDivElement = event.currentTarget;
+    const session = typeof sourceItem === "string" ? null : sourceItem;
+    // Keep pointer capture on the asset button so a normal click still connects.
+    const item = (event.target as HTMLElement).closest<HTMLElement>(".jump-row") ?? event.currentTarget;
     const tree = item.closest<HTMLElement>(".sidebar-tree")!;
     const { pointerId, clientX: startX, clientY: startY } = event;
-    const source = session.group.trim() || DEFAULT_GROUP;
+    const source = session?.group.trim() || DEFAULT_GROUP;
     const controller = new AbortController();
     const options = { signal: controller.signal };
     let active = false;
@@ -181,6 +184,13 @@ export function SessionSidebar({
 
     const targetAt = (left: number, top: number): SessionDrop | null => {
       const hit = document.elementFromPoint(left, top);
+      if (typeof sourceItem === "string") {
+        const row = hit?.closest<HTMLElement>("[data-favorite-key]");
+        const anchorId = row?.dataset.favoriteKey;
+        if (!row || !anchorId || anchorId === sourceItem || !tree.contains(row)) return null;
+        const rect = row.getBoundingClientRect();
+        return { group: FAVORITES, anchorId, after: top >= rect.top + rect.height / 2 };
+      }
       const folder = hit?.closest<HTMLElement>("[data-session-folder]");
       const group = folder?.dataset.sessionFolder;
       if (hit?.closest("[data-favorites]")) return {group:FAVORITES, anchorId:null, after:false};
@@ -190,7 +200,7 @@ export function SessionSidebar({
       if (!row || !anchorId) {
         return group === source ? null : { group, anchorId: null, after: true };
       }
-      if (anchorId === session.id) return null;
+      if (anchorId === sourceItem.id) return null;
       const rect = row.getBoundingClientRect();
       const after = top >= rect.top + rect.height / 2;
       return { group, anchorId, after };
@@ -229,18 +239,21 @@ export function SessionSidebar({
       dragged.current = true;
       setMenu(null);
       setMoveError("");
-      setDragging(session.id);
+      setDragging(typeof sourceItem === "string" ? sourceItem : sourceItem.id);
       frame = requestAnimationFrame(update);
     }, options);
     item.addEventListener("pointerup", (e) => {
       if (e.pointerId !== pointerId) return;
       const target = active && targetAt(e.clientX, e.clientY);
       cancel();
-      if (target && target.group === FAVORITES) {
-        const key = "session:" + session.id;
+      if (!target) return;
+      if (typeof sourceItem === "string") {
+        if (target.anchorId) onReorderFavorites(reorderFavorite(favorites, sourceItem, target.anchorId, target.after));
+      } else if (target.group === FAVORITES) {
+        const key = "session:" + sourceItem.id;
         if (!favoriteKeys.has(key)) onToggleFavorite(key);
         expandGroup(FAVORITES);
-      } else if (target) void moveSession(session, target);
+      } else void moveSession(sourceItem, target);
     }, options);
     item.addEventListener("lostpointercapture", cancel, options);
     item.addEventListener("pointercancel", cancel, options);
@@ -352,16 +365,26 @@ export function SessionSidebar({
         }}
       >
         {showFavorites && (
-          <div data-favorites className={drop?.group === FAVORITES ? "folder-drop-target" : undefined} style={{marginBottom:4}}>
+          <div data-favorites className={drop?.group === FAVORITES && !drop.anchorId ? "folder-drop-target" : undefined} style={{marginBottom:4}}>
             <div className="group-header" onClick={() => toggleGroup(FAVORITES)}
               aria-label="收藏">
               {favoritesClosed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}
               <Star size={16} strokeWidth={1.5} color="var(--warning)" fill="currentColor"/>
               <span>收藏</span><span className="group-count">{favoriteCount}</span>
             </div>
-            {!favoritesClosed && <>
-              {favoriteSessions.map(item => (
-                <div key={item.id} className="session-item favorite-row" title={item.host}
+            {!favoritesClosed && Array.from(favoriteKeys, key => {
+              const item = favoriteSessions.get(key);
+              const asset = directory.favoriteRows.get(key);
+              if (!item && !asset) return null;
+              return <div key={key} data-favorite-key={key}
+                className={dragging === key ? "drag-source" : undefined}
+                data-insert={drop?.anchorId === key ? (drop.after ? "after" : "before") : undefined}
+                onPointerDownCapture={() => { dragged.current = false; }}
+                onPointerDown={event => startDrag(event, key)}
+                onClickCapture={event => {
+                  if (dragged.current && event.detail) event.stopPropagation();
+                }}>
+                {item ? <div className="session-item favorite-row" title={item.host}
                   onDoubleClick={() => onConnect(item)}
                   onContextMenu={e => {
                     e.preventDefault();
@@ -369,11 +392,10 @@ export function SessionSidebar({
                     setMenu({kind:"session", session:item, x:e.clientX, y:e.clientY});
                   }}>
                   <SessionLabel item={item} />
-                  {star("session:" + item.id)}
-                </div>
-              ))}
-              {directory.favoriteRows}
-            </>}
+                  {star(key)}
+                </div> : asset}
+              </div>;
+            })}
           </div>
         )}
         {grouped.length === 0 && !(showFavorites && favoriteCount) ? (

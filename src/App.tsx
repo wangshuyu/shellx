@@ -1,7 +1,7 @@
 import { JumpHome } from "./components/JumpHome";
 import type { Gateway, JumpSession } from "./components/JumpDirectory";
 import { JumpServerPane } from "./components/JumpServerPane";
-import { compareGroups, DEFAULT_GROUP, type SessionDrop } from "./sessionFolders";
+import { compareGroups, DEFAULT_GROUP, toggleFavorite, type SessionDrop } from "./sessionFolders";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -188,8 +188,7 @@ export default function App() {
     setFavoriteAssetNames(names);
     persistFavorites({ favoriteAssetNames: names });
   };
-  const toggleFavorite = (key: string) => {
-    const next = favorites.includes(key) ? favorites.filter(id => id !== key) : [...favorites, key];
+  const saveFavorites = (next: string[]) => {
     setFavorites(next);
     persistFavorites({ favorites: next });
   };
@@ -1131,7 +1130,8 @@ export default function App() {
               favorites={favorites}
               favoriteAssetNames={favoriteAssetNames}
               saveFavoriteNames={saveFavoriteNames}
-              onToggleFavorite={toggleFavorite}
+              onToggleFavorite={key => saveFavorites(toggleFavorite(favorites, key))}
+              onReorderFavorites={saveFavorites}
               collapsedGroups={collapsedGroups}
               onCollapsedChange={saveCollapsedGroups}
               onAddGateway={addGateway}

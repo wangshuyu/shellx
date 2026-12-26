@@ -314,11 +314,11 @@ select:focus {
   cursor: grabbing;
 }
 
-.session-item[data-insert] {
+:is(.session-item, [data-favorite-key])[data-insert] {
   position: relative;
 }
 
-.session-item[data-insert]::after {
+:is(.session-item, [data-favorite-key])[data-insert]::after {
   content: "";
   position: absolute;
   left: 8px;
@@ -329,14 +329,17 @@ select:focus {
   pointer-events: none;
 }
 
-.session-item[data-insert="before"]::after {
+:is(.session-item, [data-favorite-key])[data-insert="before"]::after {
   top: 0;
 }
 
-.session-item[data-insert="after"]::after {
+:is(.session-item, [data-favorite-key])[data-insert="after"]::after {
   bottom: 0;
 }
 
+[data-favorite-key] { touch-action: none; user-select: none; }
+
+[data-favorite-key].drag-source,
 .session-item.drag-source {
   opacity: 0.5;
 }

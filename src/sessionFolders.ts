@@ -19,3 +19,14 @@ export interface SessionDrop {
   anchorId: string | null;
   after: boolean;
 }
+
+export function toggleFavorite(keys: string[], key: string) {
+  return keys.includes(key) ? keys.filter(id => id !== key) : [...keys, key];
+}
+
+export function reorderFavorite(keys: string[], key: string, anchor: string, after: boolean) {
+  if (key === anchor || !keys.includes(key) || !keys.includes(anchor)) return keys;
+  const next = keys.filter(k => k !== key);
+  next.splice(next.indexOf(anchor) + (after ? 1 : 0), 0, key);
+  return next;
+}
