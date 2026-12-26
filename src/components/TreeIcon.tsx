@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Folder, FolderOpen, Globe, Monitor, SquareTerminal } from "lucide-react";
+import { ArrowLeftRight, Folder, FolderOpen, Globe, Monitor, Terminal } from "lucide-react";
 import type { Protocol } from "../types";
 
 type TreeIconKind = Protocol | "folder" | "openFolder" | "monitor";
@@ -6,7 +6,7 @@ type TreeIconKind = Protocol | "folder" | "openFolder" | "monitor";
 const icons = {
   folder: Folder,
   openFolder: FolderOpen,
-  ssh: SquareTerminal,
+  ssh: Terminal,
   ftp: ArrowLeftRight,
   jumpserver: Globe,
   monitor: Monitor,
