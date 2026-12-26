@@ -13,13 +13,13 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { compareBackup } from "../backupComparison";
-import type { DeviceCodeInfo, GitHubBackupCheck, GitHubStatus, SessionConfig } from "../types";
+import type { DeviceCodeInfo, GitHubBackupCheck, GitHubStatus, GitHubRestoreResult } from "../types";
 
 interface Props {
   customGroups: string[];
   backupChanges: { changedAt?: number } | null;
   onBackedUp: () => void;
-  onRestored: (sessions: SessionConfig[], customGroups: string[]) => void;
+  onRestored: (result: GitHubRestoreResult) => void;
 }
 
 function formatBackupTime(unixSec?: number): string {
@@ -204,9 +204,9 @@ export function GitHubAccountWidget({
     setBusy(true);
     try {
       const res = await api.githubBackupSessions(customGroups, includeCommands ? readCommands() : undefined);
-      markSynced(res.account, !res.sessionCount && !customGroups.length);
+      markSynced(res.account, !res.sessionCount && !customGroups.length && !res.favoriteCount);
       onBackedUp();
-      setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话到私有 Gist` });
+      setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话和 ${res.favoriteCount} 项收藏到私有 Gist` });
     } catch (err) {
       handleSyncError(err);
     } finally {
@@ -215,7 +215,7 @@ export function GitHubAccountWidget({
   };
 
   const handleRestore = async () => {
-    const confirmed = await ask("从 GitHub 云端恢复将覆盖当前本地会话配置，确定继续吗？", {
+    const confirmed = await ask("恢复将覆盖本机会话和文件夹。若备份包含收藏夹，也会覆盖本机收藏。确定继续吗？", {
       title: "确认从云端恢复",
       kind: "warning",
       okLabel: "恢复",
@@ -227,15 +227,15 @@ export function GitHubAccountWidget({
     setBusy(true);
     try {
       const res = await api.githubRestoreSessions();
-      onRestored(res.sessions, res.customGroups);
-      markSynced(res.account, !res.sessions.length && !res.customGroups.length);
+      onRestored(res);
+      markSynced(res.account, !res.sessions.length && !res.customGroups.length && !res.favorites.length);
       if (res.commands && await ask("同时用云端的快捷命令覆盖本机命令吗？恢复后请先核对内容再执行。", {
         title: "恢复快捷命令", okLabel: "恢复命令", cancelLabel: "保留本机命令",
       })) {
         localStorage.setItem("shellx.commands", JSON.stringify(res.commands));
         window.dispatchEvent(new Event("shellx:commands-changed"));
       }
-      setNotice({ kind: "ok", text: `已恢复 ${res.sessions.length} 个会话` });
+      setNotice({ kind: "ok", text: res.keptLocalFavorites ? "旧备份没有收藏夹，已恢复会话并保留本机收藏" : `已恢复 ${res.sessions.length} 个会话和 ${res.favorites.length} 项收藏` });
     } catch (err) {
       handleSyncError(err);
     } finally {

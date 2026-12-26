@@ -91,6 +91,7 @@ export interface AppSettings {
   showManagerOnStartup: boolean;
   customGroups: string[];
   backupDirty: boolean;
+  groupsUpdatedAt?: number;
   terminalTheme: string;
   terminalFontSize: number;
   terminalLineHeight: number;
@@ -155,6 +156,7 @@ export interface GitHubBackupCheck {
 export interface GitHubBackupResult {
   account: GitHubStatus;
   sessionCount: number;
+  favoriteCount: number;
 }
 
 export type QuickCommand = { name: string; group: string; text: string; scope: string };
@@ -170,6 +172,9 @@ export interface XshellScanResult {
 }
 
 export interface GitHubRestoreResult {
+  favorites: string[];
+  favoriteAssetNames: Record<string, string>;
+  keptLocalFavorites: boolean;
   account: GitHubStatus;
   commands?: QuickCommand[] | null;
   sessions: SessionConfig[];

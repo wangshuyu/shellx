@@ -35,7 +35,7 @@ import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsPane, type SettingsTab } from "./components/SettingsPane";
 import { SftpPane } from "./components/SftpPane";
 import { TerminalPane } from "./components/TerminalPane";
-import type { AppSettings, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
+import type { AppSettings, GitHubRestoreResult, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
 
 const DEFAULT_SIDEBAR_WIDTH = 256;
 const MIN_SIDEBAR_WIDTH = 180;
@@ -180,14 +180,19 @@ export default function App() {
   }, []);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [favoriteAssetNames, setFavoriteAssetNames] = useState<Record<string,string>>({});
+  const persistFavorites = (patch: Partial<Pick<AppSettings, "favorites" | "favoriteAssetNames">>) => {
+    const changedAt = Math.floor(Date.now() / 1000);
+    setBackupChanges({ changedAt });
+    api.patchAppSettings({ ...patch, backupDirty: true, groupsUpdatedAt: changedAt }).catch(console.error);
+  };
   const saveFavoriteNames = (names: Record<string,string>) => {
     setFavoriteAssetNames(names);
-    api.patchAppSettings({ favoriteAssetNames: names }).catch(console.error);
+    persistFavorites({ favoriteAssetNames: names });
   };
   const toggleFavorite = (key: string) => {
     const next = favorites.includes(key) ? favorites.filter(id => id !== key) : [...favorites, key];
     setFavorites(next);
-    api.patchAppSettings({ favorites: next }).catch(console.error);
+    persistFavorites({ favorites: next });
   };
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const saveCollapsedGroups = (next: string[]) => {
@@ -539,12 +544,12 @@ export default function App() {
     setModalOpen(true);
   };
 
-  const handleGitHubRestored = (restoredSessions: SessionConfig[], restoredGroups: string[]) => {
-    setSessions(restoredSessions);
-    const cleaned = restoredGroups.map((g) => g.trim()).filter(Boolean);
-    setCustomGroups(cleaned);
-    setBackupChanges(null);
-    api.patchAppSettings({ customGroups: cleaned, backupDirty: false }).catch(console.error);
+  const handleGitHubRestored = (result: GitHubRestoreResult) => {
+    setSessions(result.sessions);
+    setCustomGroups(result.customGroups.map(g => g.trim()).filter(Boolean));
+    setFavorites(result.favorites);
+    setFavoriteAssetNames(result.favoriteAssetNames);
+    setBackupChanges(result.keptLocalFavorites ? { changedAt: Math.floor(Date.now() / 1000) } : null);
   };
 
   const addGateway = (group?: string) => {

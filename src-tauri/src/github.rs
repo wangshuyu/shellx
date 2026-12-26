@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use crate::settings::{app_config_dir, load_settings};
 use crate::store::{
     list_sessions, load_raw_sessions, save_raw_sessions, sessions_file_path, MasterKeyState,
@@ -142,6 +143,11 @@ struct BackupPayload {
     updated_at: u64,
     #[serde(default)]
     custom_groups: Vec<String>,
+    // Missing in older backups. An explicit empty list clears all favorites.
+    #[serde(default)]
+    favorites: Option<Vec<String>>,
+    #[serde(default)]
+    favorite_asset_names: BTreeMap<String, String>,
     sessions: Vec<SessionConfig>,
 }
 
@@ -150,6 +156,7 @@ struct BackupPayload {
 pub struct GitHubBackupResult {
     pub account: GitHubStatus,
     pub session_count: usize,
+    pub favorite_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +174,9 @@ pub struct GitHubRestoreResult {
     pub commands: Option<Vec<QuickCommand>>,
     pub sessions: Vec<SessionConfig>,
     pub custom_groups: Vec<String>,
+    pub favorites: Vec<String>,
+    pub favorite_asset_names: BTreeMap<String, String>,
+    pub kept_local_favorites: bool,
     pub updated_at: u64,
 }
 
@@ -676,7 +686,11 @@ pub async fn github_backup_sessions(
     let session_count = sessions.len();
     let now = now_unix_sec();
 
+    let settings = load_settings();
+    let favorite_count = settings.favorites.len();
     let payload = BackupPayload {
+        favorites: Some(settings.favorites),
+        favorite_asset_names: settings.favorite_asset_names,
         commands,
         version: 1,
         updated_at: now,
@@ -737,6 +751,7 @@ pub async fn github_backup_sessions(
     Ok(GitHubBackupResult {
         account: GitHubStatus::from_stored(&auth),
         session_count,
+        favorite_count,
     })
 }
 
@@ -802,7 +817,7 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
         session.password = None;
     }
     let settings = load_settings();
-    let local_empty = sessions.is_empty() && settings.custom_groups.is_empty();
+    let local_empty = sessions.is_empty() && settings.custom_groups.is_empty() && settings.favorites.is_empty();
     // A restore writes sessions.json today, but its version is the original backup time.
     let local_at = if !settings.backup_dirty && (auth.last_backup_at.is_some() || local_empty) {
         auth.last_backup_at
@@ -818,6 +833,8 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
     };
     let identical = remote.as_ref().is_some_and(|(_, backup)| {
         backup.sessions == sessions && backup.custom_groups == settings.custom_groups
+            && backup.favorites.as_deref().unwrap_or_default() == settings.favorites
+            && backup.favorite_asset_names == settings.favorite_asset_names
     });
     Ok(GitHubBackupCheck {
         cloud_at: remote.as_ref().map(|(_, backup)| backup.updated_at),
@@ -846,6 +863,16 @@ pub async fn github_restore_sessions(
     }
     save_raw_sessions(&payload.sessions)?;
     let decrypted = list_sessions(state)?;
+    let mut settings = load_settings();
+    let kept_local_favorites = payload.favorites.is_none() && !settings.favorites.is_empty();
+    if let Some(favorites) = payload.favorites {
+        settings.favorites = favorites;
+        settings.favorite_asset_names = payload.favorite_asset_names;
+    }
+    settings.custom_groups = payload.custom_groups;
+    settings.backup_dirty = kept_local_favorites;
+    settings.groups_updated_at = if kept_local_favorites { now_unix_sec() } else { payload.updated_at };
+    crate::settings::save_settings_to_disk(&settings)?;
     auth.gist_id = Some(gist_id);
     auth.last_backup_at = Some(payload.updated_at);
     save_auth(&auth)?;
@@ -859,7 +886,10 @@ pub async fn github_restore_sessions(
         account: GitHubStatus::from_stored(&auth),
         commands: payload.commands,
         sessions: decrypted,
-        custom_groups: payload.custom_groups,
+        custom_groups: settings.custom_groups,
+        favorites: settings.favorites,
+        favorite_asset_names: settings.favorite_asset_names,
+        kept_local_favorites,
         updated_at: payload.updated_at,
     })
 }
@@ -990,6 +1020,25 @@ mod tests {
             fs::remove_file(auth_file_path().unwrap()).unwrap();
         })
         .await;
+    }
+
+    #[test]
+    fn favorites_round_trip_and_legacy_backups_have_no_list() {
+        let mut payload: BackupPayload = serde_json::from_value(json!({
+            "version": 1, "updatedAt": 10, "sessions": []
+        })).unwrap();
+        assert!(payload.favorites.is_none());
+        let key = r#"asset:["gateway","org","id"]"#;
+        payload.favorites = Some(vec!["session:one".into(), key.into()]);
+        payload.favorite_asset_names.insert(key.into(), "server".into());
+        let mut value = serde_json::to_value(&payload).unwrap();
+        assert_eq!(value["favoriteAssetNames"][key], "server");
+        let restored: BackupPayload = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(restored.favorites, payload.favorites);
+        assert_eq!(restored.favorite_asset_names, payload.favorite_asset_names);
+        value["favorites"] = json!([]);
+        let empty: BackupPayload = serde_json::from_value(value).unwrap();
+        assert_eq!(empty.favorites, Some(vec![]));
     }
 
     #[test]
