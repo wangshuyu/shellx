@@ -1,3 +1,5 @@
+import { TreeIcon } from "./TreeIcon";
+import { createPortal } from "react-dom";
 import { useJumpDirectory, type JumpControls } from "./JumpDirectory";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -7,11 +9,10 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
-  Globe,
   RefreshCw,
   Pencil,
   Play,
-  Server,
+  Star,
   Trash2,
 } from "lucide-react";
 import { compareGroups, DEFAULT_GROUP, folderLabel, type SessionDrop } from "../sessionFolders";
@@ -20,7 +21,24 @@ import type { GroupAction } from "./GroupManager";
 import { api } from "../api";
 import type { SessionConfig } from "../types";
 
+const FAVORITES = "\0favorites";
+
+function SessionLabel({ item, count }: { item: SessionConfig; count?: number }) {
+  return <>
+    <TreeIcon kind={item.protocol} />
+    <div className="session-meta">
+      <div className="session-name">{item.name}</div>
+      {count !== undefined && <small className="group-count">{count}</small>}
+      {item.protocol === "jumpserver" && <small className="session-protocol">JumpServer</small>}
+    </div>
+  </>;
+}
+
 interface Props {
+  favorites: string[];
+  favoriteAssetNames: Record<string,string>;
+  saveFavoriteNames: (names: Record<string,string>) => void;
+  onToggleFavorite: (key: string) => void;
   jump?: JumpControls;
   onAddGateway: (group?: string) => void;
   collapsedGroups: string[];
@@ -29,6 +47,7 @@ interface Props {
   sessions: SessionConfig[];
   groups: string[];
   onConnect: (session: SessionConfig) => void;
+  onConnectFavoriteGateway: (session: SessionConfig, key: string) => void;
   onConnectNewTab: (session: SessionConfig) => void;
   onEdit: (session: SessionConfig) => void;
   onMove: (session: SessionConfig, target: SessionDrop) => Promise<void>;
@@ -45,11 +64,12 @@ type SidebarMenu =
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
-  jump, onAddGateway, collapsedGroups, onCollapsedChange,
+  jump, onAddGateway, collapsedGroups, onCollapsedChange, favorites, onToggleFavorite, favoriteAssetNames, saveFavoriteNames,
   width,
   sessions,
   groups,
   onConnect,
+  onConnectFavoriteGateway,
   onConnectNewTab,
   onEdit,
   onRename,
@@ -64,15 +84,40 @@ export function SessionSidebar({
     if (collapsedGroups.includes(group)) onCollapsedChange(collapsedGroups.filter(name => name !== group));
   };
   const gateway = jump?.gateway;
-  const directory = useJumpDirectory(jump, keyword);
+  const favoriteKeys = useMemo(() => new Set(favorites), [favorites]);
+  const favoriteSessions = sessions.filter(s => favoriteKeys.has("session:" + s.id));
+  const star = (key: string) => {
+    const saved = favoriteKeys.has(key);
+    return <button className="icon-btn favorite-star" aria-label={saved ? "取消收藏" : "添加到收藏"}
+      aria-pressed={saved} onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); onToggleFavorite(key); }}>
+      <Star size={13} fill={saved ? "currentColor" : "none"}/>
+    </button>;
+  };
+  const directory = useJumpDirectory(jump, keyword, favoriteKeys, star,
+    { sessions, onConnect: onConnectFavoriteGateway, names: favoriteAssetNames, saveNames: saveFavoriteNames });
+  const favoriteCount = favoriteSessions.length + directory.favoriteRows.length;
   const [folded, setFolded] = useState(false);
   const [searchCollapsed, setSearchCollapsed] = useState<Record<string,boolean>>({});
+  const favoritesClosed = keyword.trim() ? searchCollapsed[FAVORITES] : collapsedGroups.includes(FAVORITES);
+  const showFavorites = !keyword.trim() || "收藏".includes(keyword.trim());
   const [searchFolded, setSearchFolded] = useState(false);
   const gatewayExpanded = keyword.trim() ? !searchFolded : !folded;
   const gatewayRow = useRef<HTMLDivElement>(null);
   const isGateway = (item:SessionConfig) => item.protocol === "jumpserver" && gateway?.config.id === item.id;
-  useEffect(() => {
+  const dragged = useRef(false);
+  const toggleGateway = (item: SessionConfig) => {
+    if (!isGateway(item)) onConnect(item);
+    else if (keyword.trim()) setSearchFolded(value => !value);
+    else setFolded(value => !value);
+  };
+  useLayoutEffect(() => {
     if (!gateway) return;
+    if (gateway.favoriteAssetKey) {
+      setFolded(true);
+      setSearchFolded(true);
+      return;
+    }
     setFolded(false);
     setKeyword("");
     const group = gateway.config.group.trim() || DEFAULT_GROUP;
@@ -138,6 +183,7 @@ export function SessionSidebar({
       const hit = document.elementFromPoint(left, top);
       const folder = hit?.closest<HTMLElement>("[data-session-folder]");
       const group = folder?.dataset.sessionFolder;
+      if (hit?.closest("[data-favorites]")) return {group:FAVORITES, anchorId:null, after:false};
       if (!folder || !tree.contains(folder) || !group) return null;
       const row = hit?.closest<HTMLElement>("[data-session-id]");
       const anchorId = row?.dataset.sessionId;
@@ -180,6 +226,7 @@ export function SessionSidebar({
       y = e.clientY;
       if (active || Math.hypot(x - startX, y - startY) < 5) return;
       active = true;
+      dragged.current = true;
       setMenu(null);
       setMoveError("");
       setDragging(session.id);
@@ -189,7 +236,11 @@ export function SessionSidebar({
       if (e.pointerId !== pointerId) return;
       const target = active && targetAt(e.clientX, e.clientY);
       cancel();
-      if (target) void moveSession(session, target);
+      if (target && target.group === FAVORITES) {
+        const key = "session:" + session.id;
+        if (!favoriteKeys.has(key)) onToggleFavorite(key);
+        expandGroup(FAVORITES);
+      } else if (target) void moveSession(session, target);
     }, options);
     item.addEventListener("lostpointercapture", cancel, options);
     item.addEventListener("pointercancel", cancel, options);
@@ -281,19 +332,50 @@ export function SessionSidebar({
         />
       </div>
 
-      {moveError && (
-        <button className="sftp-error" role="alert" onClick={() => setMoveError("")}>
-          {moveError} ×
-        </button>
-      )}
+      {(moveError || jump) && createPortal(<>
+        <div className="sidebar-notices">
+          {moveError && <button className="sftp-error" role="alert" onClick={() => setMoveError("")}>{moveError} ×</button>}
+          {jump && directory.notice}
+        </div>
+        {jump && directory.accountDialog}
+      </>, document.body)}
       <div
         className={dragging ? "sidebar-tree dragging" : "sidebar-tree"}
         onContextMenu={(e) => {
           e.preventDefault();
+          if ((e.target as HTMLElement).closest(".jump-row, .favorite-row:has(.jump-row)")) {
+            e.stopPropagation();
+            setMenu(null);
+            return;
+          }
           setMenu({ kind: "blank", x: e.clientX, y: e.clientY });
         }}
       >
-        {grouped.length === 0 ? (
+        {showFavorites && (
+          <div data-favorites className={drop?.group === FAVORITES ? "folder-drop-target" : undefined} style={{marginBottom:4}}>
+            <div className="group-header" onClick={() => toggleGroup(FAVORITES)}
+              aria-label="收藏">
+              {favoritesClosed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}
+              <Star size={16} strokeWidth={1.5} color="var(--warning)" fill="currentColor"/>
+              <span>收藏</span><span className="group-count">{favoriteCount}</span>
+            </div>
+            {!favoritesClosed && <>
+              {favoriteSessions.map(item => (
+                <div key={item.id} className="session-item favorite-row" title={item.host}
+                  onDoubleClick={() => onConnect(item)}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu({kind:"session", session:item, x:e.clientX, y:e.clientY});
+                  }}>
+                  <SessionLabel item={item} />
+                </div>
+              ))}
+              {directory.favoriteRows}
+            </>}
+          </div>
+        )}
+        {grouped.length === 0 && !(showFavorites && favoriteCount) ? (
           <div style={{ padding: "20px 10px", textAlign: "center", color: "var(--text-muted)" }}>
             {sessions.length === 0 ? "暂无会话，右键选择「新建 → 新对话」" : "无匹配结果"}
           </div>
@@ -317,7 +399,7 @@ export function SessionSidebar({
                   }}
                 >
                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                  <Folder size={14} />
+                  <TreeIcon kind={isCollapsed ? "folder" : "openFolder"} />
                   <span>{folderLabel(group)}</span>
                   <span className="group-count">{items.length}</span>
                 </div>
@@ -327,71 +409,46 @@ export function SessionSidebar({
                     <Fragment key={item.id}>
                     <div
                       ref={isGateway(item) ? gatewayRow : undefined}
-                      style={item.protocol==="jumpserver" ? {paddingLeft:2,gap:4} : undefined}
                       className={dragging === item.id ? "session-item drag-source" : "session-item"}
                       data-session-id={item.id}
                       data-insert={drop?.anchorId === item.id ? (drop.after ? "after" : "before") : undefined}
-                      onPointerDown={(event) => { if(item.id) startDrag(event, item); }}
-                      onDoubleClick={() => {if (isGateway(item)) {setFolded(false); jump?.home();} else onConnect(item);}}
+                      onPointerDown={(event) => {
+                        dragged.current = false;
+                        if (item.id) startDrag(event, item);
+                      }}
+                      onClick={item.protocol === "jumpserver" ? () => {
+                        if (!dragged.current) toggleGateway(item);
+                      } : undefined}
+                      onDoubleClick={item.protocol === "jumpserver" ? undefined : () => onConnect(item)}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         if (!item.id) {onEdit(item);return;}
                         setMenu({ kind: "session", x: e.clientX, y: e.clientY, session: item });
                       }}
-                      title={`双击连接 ${item.username}@${item.host}:${item.port}，拖拽排序或移动到其他文件夹，右键管理`}
+                      title={item.protocol === "jumpserver" ? item.host : `${item.username}@${item.host}:${item.port}`}
                     >
-                      {item.protocol === "jumpserver" ? <>
-                        <button className="icon-btn" style={{width:16,flexShrink:0}}
+                      {item.protocol === "jumpserver" && (
+                        <button className="icon-btn gateway-toggle"
                           aria-expanded={isGateway(item) && gatewayExpanded}
-                          title={isGateway(item) ? "展开或收起资产" : "连接堡垒机"}
+                          aria-label={isGateway(item) ? "展开或收起资产" : "连接堡垒机"}
                           onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
-                          onClick={()=>{if (!isGateway(item)) onConnect(item); else if (keyword.trim()) setSearchFolded(v=>!v); else setFolded(v=>!v);}}>
+                          onClick={e => { e.stopPropagation(); toggleGateway(item); }}>
                           {isGateway(item) && gatewayExpanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
                         </button>
-                        <Globe size={14} color="var(--accent)" style={{flexShrink:0}}/>
-                      </> : <Server
-                        size={14}
-                        style={{
-                          color: item.protocol === "ftp" ? "#f59e0b" : "var(--accent)",
-                          flexShrink: 0,
-                        }}
-                      />}
-                      <div className="session-meta">
-                        <div className="session-name">
-                          {item.name}{item.protocol === "jumpserver" && <small style={{color:"var(--accent)"}}> · JumpServer</small>}
-                          {item.protocol === "ftp" && (
-                            <span
-                              style={{
-                                marginLeft: 6,
-                                fontSize: 10,
-                                padding: "1px 4px",
-                                borderRadius: 3,
-                                background: "rgba(245, 158, 11, 0.18)",
-                                color: "#fbbf24",
-                              }}
-                            >
-                              FTP
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {isGateway(item) && <>
-                        <span className="group-count">{directory.count}</span>
-                        <button className="icon-btn" title="刷新授权资产" disabled={directory.busy}
+                      )}
+                      <SessionLabel item={item} count={isGateway(item) ? directory.count : undefined} />
+                      {isGateway(item) && (
+                        <button className="icon-btn" aria-label="刷新授权资产" disabled={directory.busy}
                           onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
-                          onClick={()=>{setFolded(false);setSearchFolded(false);void directory.refresh();}}>
-                          <RefreshCw className={directory.busy ? "spin" : undefined} size={13}/>
+                          onClick={e => { e.stopPropagation(); void directory.refresh(); }}>
+                          <RefreshCw className={directory.refreshing ? "spin" : undefined} size={13}/>
                         </button>
-                      </>}
+                      )}
+                      {item.id && star("session:" + item.id)}
                     </div>
                     {isGateway(item) && gatewayExpanded && <>
                       {gateway?.test && <button className="btn" onClick={()=>onEdit(gateway.config)}>测试中 · 返回编辑并保存</button>}
-                      {(directory.busy || directory.refreshStatus) && (
-                        <div role="status" style={{padding:"4px 8px 4px 32px", fontSize:12, color:"var(--text-primary)"}}>
-                          {directory.busy ? "正在加载资产…" : directory.refreshStatus}
-                        </div>
-                      )}
                       {directory.rows}
                     </>}
                     </Fragment>
@@ -402,7 +459,6 @@ export function SessionSidebar({
         )}
       </div>
 
-      {jump && directory.overlay}
       {menu && (
         <div
           className="ctx-menu"
@@ -435,17 +491,13 @@ export function SessionSidebar({
                 <ExternalLink size={13} />
                 {menu.session.protocol === "jumpserver" ? "重新登录" : "新窗口打开"}
               </button>
+              {menu.session.id && <button className="ctx-item" onClick={() => {
+                onToggleFavorite("session:" + menu.session.id);
+                setMenu(null);
+              }}>
+                <Star size={13}/>{favoriteKeys.has("session:" + menu.session.id) ? "取消收藏" : "添加到收藏"}
+              </button>}
               <div className="ctx-sep" />
-              {isGateway(menu.session) && <>
-                <button className="ctx-item" disabled={directory.busy} onClick={()=>{setMenu(null);setFolded(false);void directory.refresh();}}>
-                  <RefreshCw size={13}/>刷新资产
-                </button>
-                {directory.hasTree && <button className="ctx-item" onClick={()=>{setMenu(null);directory.toggleFlat();}}>
-                  {directory.flat ? "显示授权树" : "显示全部资产"}
-                </button>}
-                {gateway?.apiId && jump?.useWeb && <button className="ctx-item" onClick={()=>{setMenu(null);jump.useWeb?.();}}>切换到网页登录</button>}
-                {(gateway?.apiId || gateway?.deferred) && jump?.logout && <button className="ctx-item" onClick={()=>{setMenu(null);jump.logout?.();}}>断开堡垒机</button>}
-              </>}
               {renderNewSubmenu(menu.session.group.trim() || DEFAULT_GROUP)}
               <div className="ctx-sep" />
               <button

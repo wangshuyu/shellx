@@ -1,7 +1,10 @@
+import { TreeIcon } from "./TreeIcon";
+import { promptForm } from "./Prompt";
+import { directSession, jumpAssetKey, favoriteGatewayId, favoriteNames } from "../jumpDirect";
 import type { SessionConfig } from "../types";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, ChevronRight, Folder, FolderOpen, Monitor, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { loadAuthorizationTree, searchJumpAssets, type Asset, type Branch, type TreePage } from "../jumpTree";
@@ -9,31 +12,37 @@ type Account = { id?: string; username?: string; alias?: string; name?: string }
 export type JumpSession = Asset & { protocol: string; account: string; accountId: string };
 
 export type Gateway = {
+  favoriteAssetKey?: string;
   deferred?: boolean; apiId?: string; web?: boolean;
   config: SessionConfig; profile: string; origin: string; temporary: boolean; test: boolean;
 };
 
 export interface JumpControls {
+  setDirectPrompt: (visible: boolean) => void;
+  beginSSH: (key: string, name: string) => AbortController | undefined;
+  openSSH: (session: SessionConfig, request: AbortController) => Promise<boolean | undefined>;
   gateway: Gateway;
   open: (s: JumpSession) => void;
-  authenticate: () => void;
-  home: () => void;
+  authenticate: (keepTab?: boolean) => void;
   active: string | null;
-  logout?: () => void;
-  useWeb?: () => void;
 }
 
-export function useJumpDirectory(jump: JumpControls | undefined, keyword: string) {
+export function useJumpDirectory(jump: JumpControls | undefined, keyword: string, favorites: Set<string>, star: (key: string) => ReactNode,
+  saved: { sessions: SessionConfig[]; onConnect: (session: SessionConfig, key: string) => void;
+    names: Record<string,string>; saveNames: (names: Record<string,string>) => void }) {
   const gateway = jump?.gateway;
   const config = gateway?.config;
   const { origin, profile, apiId, web } = gateway ?? {};
-  const pending = useRef<{asset?:Asset; manual:boolean} | undefined>(undefined);
+  const pending = useRef<{asset?:Asset; manual:boolean; direct:boolean; ticket?:AbortController} | undefined>(undefined);
   const cacheKey = {profile:config?.id, origin, username:config?.username};
   const request = useRef(0);
-  const [assets, setAssets] = useState<Asset[]>([]);
+  const requestedFavorite = useRef<string | undefined>(undefined);
+  const [directory, setDirectory] = useState<{ profile?: string; assets: Asset[] }>();
+  const assets = directory?.profile === profile ? directory?.assets ?? [] : [];
+  const setAssets = (assets: Asset[]) => setDirectory({ profile, assets });
   const [tree,setTree]=useState<Branch>();
-  const [flat,setFlat]=useState(false);
   const [opened,setOpened]=useState<Record<string,boolean>>({});
+  const [loadingAsset, setLoadingAsset] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(apiId ? "点击刷新加载资产" : web ? "网页登录后刷新目录" : "等待 API 登录");
   const [choice, choose] = useState<{asset: Asset; protocol: string; accounts: Account[]}>();
@@ -45,16 +54,24 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
     return () => clearTimeout(timer);
   }, [refreshStatus]);
 
-  async function load(asset?: Asset, manual = false) {
-    if (!jump || !config) return;
+  async function load(asset?: Asset, manual = false, direct = false, ticket?: AbortController): Promise<void> {
+    if (!jump || !config || !gateway) return;
+    const gatewayId = gateway.test ? gateway.profile : config.id || gateway.profile;
+    if (direct && asset) {
+      ticket ??= jump.beginSSH(jumpAssetKey(gatewayId, asset), asset.name || asset.address);
+      if (!ticket || ticket.signal.aborted) return;
+    }
     if (!apiId && !web) {
-      pending.current = {asset, manual};
+      pending.current?.ticket?.abort();
+      pending.current = {asset, manual, direct, ticket};
       if (manual) setRefreshStatus("登录后将刷新资产");
-      jump.authenticate();
+      jump.authenticate(!!ticket);
       return;
     }
+    let opened = false;
     const seq = ++request.current;
-    setRefreshStatus("");
+    setRefreshStatus(manual ? "正在刷新资产…" : "");
+    setLoadingAsset(asset ? asset.name || asset.address || "资产" : "");
     setBusy(true);
     choose(undefined);
     setMessage("");
@@ -81,8 +98,43 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
         }
         setTree(next);
         setAssets(data.assets);
-        if (manual && next) setRefreshStatus(`已刷新 · 共 ${data.assets.length} 项资产`);
+        const key = requestedFavorite.current;
+        if (key) {
+          requestedFavorite.current = undefined;
+          const target = data.assets.find(a => favoriteKey(a) === key);
+          if (!target) return setMessage("当前授权目录中未找到该收藏资产");
+          return load(target, false, !target.windows);
+        }
+        if (manual) setRefreshStatus(`已刷新 · 共 ${data.assets.length} 项资产`);
         if (!data.assets.length) setMessage("当前组织暂无授权资产");
+        return;
+      }
+      if (ticket) {
+        if (ticket.signal.aborted) return;
+        if (!data.protocols.includes("ssh")) return setMessage("该资产未授权 SSH");
+        const accounts = [...new Set(data.accounts.map(a => a.username?.trim()).filter(
+          (name): name is string => !!name && !name.startsWith("@")
+        ))];
+        jump.setDirectPrompt(true);
+        let account = accounts[0];
+        if (accounts.length !== 1) {
+          const form = await promptForm("选择资产账号", <>
+            <div>{asset.name} · {asset.address}</div>
+            <small>通过 {config.username}@{config.host}:{config.jump?.sshPort ?? 2222} 连接</small>
+            <label>资产账号
+              {accounts.length ? <select name="account" required>
+                {accounts.map(name => <option key={name}>{name}</option>)}
+              </select> : <input name="account" required placeholder="输入授权的资产用户名" />}
+            </label>
+          </>, ["连接"], ticket.signal);
+          if (!form || seq !== request.current) return;
+          account = String(form.get("account") ?? "");
+        }
+        try {
+          opened = !!(await jump.openSSH(directSession(config, asset, account), ticket));
+        } catch (error) {
+          setMessage(String(error));
+        }
         return;
       }
       const protocol = config.jump?.graphical === false && data.protocols.includes("ssh") ? "ssh" : data.protocols.includes("rdp") ? "rdp" :
@@ -96,11 +148,20 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
     } catch (error) {
       if (seq !== request.current) return;
 
-      if (manual) setRefreshStatus("刷新失败，请查看下方提示");
+      if (!web) requestedFavorite.current = undefined;
       setMessage(apiId ? String(error) : /工作台未就绪|请先登录|目录请求超时/.test(String(error))
         ? "等待工作台登录。若显示证书警告，请先联系管理员核验证书。"
         : "请在工作台登录后刷新目录，或检查资产权限");
-    } finally { if (seq === request.current) setBusy(false); }
+    } finally {
+      if (ticket) {
+        jump.setDirectPrompt(false);
+        if (!opened) ticket.abort();
+      }
+      if (seq === request.current) {
+        setLoadingAsset("");
+        setBusy(false);
+      }
+    }
   }
 
   function connect(asset: Asset, protocol: string, account?: Account) {
@@ -110,16 +171,20 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       accountId: manual ? account?.alias || "" : account?.id || account?.alias || ""});
   }
 
+  useEffect(() => () => pending.current?.ticket?.abort(), [profile]);
+
   useEffect(() => {
+    pending.current?.ticket?.abort();
     pending.current = undefined;
+    requestedFavorite.current = gateway?.favoriteAssetKey;
     setRefreshStatus("");
+    setLoadingAsset("");
     setAssets([]);
     setTree(undefined);
     setBusy(false);
     choose(undefined);
     setOpened({});
     setMessage("");
-    setFlat(false);
     if (!gateway?.deferred || !jump) return;
     const seq = ++request.current;
     setBusy(true);
@@ -140,12 +205,12 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       const timer = setTimeout(() => {
         const action = pending.current;
         pending.current = undefined;
-        void load(action?.asset, action?.manual);
+        void load(action?.asset, action?.manual, action?.direct, action?.ticket);
       }, 0);
       return () => { request.current++; clearTimeout(timer); };
     }
-    if (web) { pending.current = undefined; setAssets([]); setTree(undefined); }
-    if (config.jump?.autoSync === false) return () => { request.current++; };
+    if (web) { pending.current?.ticket?.abort(); pending.current = undefined; setAssets([]); setTree(undefined); }
+    if (!requestedFavorite.current && config.jump?.autoSync === false) return () => { request.current++; };
     if (!web) {
       const timer = apiId ? setTimeout(() => void load(), 0) : undefined;
       return () => { request.current++; clearTimeout(timer); };
@@ -163,24 +228,38 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
   const matches = (value:string) => value.toLowerCase().includes(query);
   const showAll = !query || (config && [config.host, config.name, config.group].some(matches));
   const filtered = showAll ? assets : searchJumpAssets(assets, tree, query);
-  const assetRow = (a:Asset,depth:number) => <button style={{paddingLeft:48 + depth*14}} key={a.id} disabled={busy}
+  const favoriteKey = (a: Asset) => "asset:" + jumpAssetKey(config?.id || "", a);
+  const canFavorite = config?.id && !gateway?.test;
+  const live = new Map<string,Asset>();
+  if (canFavorite) for (const asset of assets) {
+    const key = favoriteKey(asset);
+    if (favorites.has(key)) live.set(key, asset);
+  }
+  useEffect(() => {
+    const names = favoriteNames(favorites, saved.names, live);
+    if (Object.keys(names).length !== Object.keys(saved.names).length ||
+        Object.keys(names).some(key => names[key] !== saved.names[key])) saved.saveNames(names);
+  }, [favorites, directory, profile, saved.names]);
+  const assetRow = (a:Asset,depth:number, shortcut = false) => <div className="favorite-row" key={shortcut ? favoriteKey(a) : a.id}>
+      <button style={{paddingLeft:shortcut ? 26 : 48 + depth*14}} disabled={busy}
         className={`jump-row session-item ${jump?.active===a.id?"active":""}`}
-        title={a.name+" · "+a.address} onClick={()=>load(a)}>
-        {a.windows?<Monitor size={14} color="#4ba3ff"/>:<Terminal size={14} color="#39bd91"/>}
-        <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{a.name || a.address}</span>
-      </button>;
+        title={a.name+" · "+a.address} onClick={()=>load(a, false, !a.windows)}>
+        <TreeIcon kind={a.windows ? "monitor" : "ssh"} />
+        <span className={shortcut ? "session-name" : "jump-asset-name"}>{a.name || a.address}</span>
+      </button>
+      {!shortcut && canFavorite && star(favoriteKey(a))}
+    </div>;
   function renderBranch(branch:Branch,depth:number):ReactNode {
     return <>
       {branch.children.map(folder=>{
         const isOpen=opened[folder.key] ?? depth === 0;
-        const Icon=isOpen ? FolderOpen : Folder;
         const Arrow=isOpen ? ChevronDown : ChevronRight;
         return <div key={folder.key}>
           <button className="jump-row jump-folder" style={{paddingLeft:32+depth*14}}
             aria-expanded={isOpen} title={folder.name} onClick={()=>setOpened(prev=>({...prev,[folder.key]:!isOpen}))}>
             <Arrow size={13} color="var(--text-secondary)"/>
-            <Icon size={14} color="#22b99a"/>
-            <span>{folder.name}</span><small>({folder.count})</small>
+            <TreeIcon kind={isOpen ? "openFolder" : "folder"} />
+            <span>{folder.name}</span><small className="group-count">{folder.count}</small>
           </button>
           {isOpen && renderBranch(folder,depth+1)}
         </div>;
@@ -188,20 +267,47 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       {branch.assets.map(a=>assetRow(a,depth))}
     </>;
   }
-  const rows = tree && !flat && showAll ? renderBranch(tree,0) : filtered.map(a=>assetRow(a,0));
-  const overlay = (message || choice) && <div style={{position:"absolute",bottom:8,left:8,right:8,maxHeight:"45%",overflowY:"auto",
-      background:"var(--bg-panel)",border:"1px solid var(--border)",borderRadius:6,boxShadow:"0 4px 16px #0003",fontSize:12}}>
-      {message && <div role="status" style={{display:"flex",alignItems:"center",gap:6,padding:8}}>
-        <span style={{flex:1,overflowWrap:"anywhere"}}>{message}</span>
-        <button className="icon-btn" aria-label="关闭提示" onClick={()=>setMessage("")}>×</button>
-      </div>}
-      {choice && <div style={{padding:8}}>
-        <div>选择账号 · {choice.protocol.toUpperCase()}</div>
+  const rows = tree && showAll ? renderBranch(tree,0) : filtered.map(a=>assetRow(a,0));
+  const status = message || refreshStatus;
+  const notice = status && <div role="status" className="sidebar-notice">
+    <span>{status}</span>
+    <button className="icon-btn" aria-label="关闭提示" onClick={()=>{setMessage("");setRefreshStatus("");}}>×</button>
+  </div>;
+  const accountDialog = choice && <div className="modal-backdrop">
+    <div className="modal" role="dialog" aria-modal="true" aria-label="选择账号" style={{width:360}}>
+      <div className="modal-header">选择账号 · {choice.protocol.toUpperCase()}</div>
+      <div className="modal-body">
         {choice.accounts.map((a,i)=><button key={i} className="jump-row" onClick={()=>connect(choice.asset,choice.protocol,a)}>{a.name || a.username || a.alias}</button>)}
-        <button className="btn" onClick={()=>choose(undefined)}>取消</button>
-      </div>}
-    </div>;
-  return {rows, overlay, busy, flat, toggleFlat:()=>setFlat(v=>!v),
-    refreshStatus, refresh:()=>load(undefined, true), count:filtered.length, hasTree:!!tree};
-
+      </div>
+      <div className="modal-footer"><button className="btn" onClick={()=>choose(undefined)}>取消</button></div>
+    </div>
+  </div>;
+  const favoriteRows: ReactNode[] = [];
+  for (const key of favorites) {
+    const id = favoriteGatewayId(key);
+    if (!id) continue;
+    const asset = live.get(key);
+    if (asset) {
+      favoriteRows.push(assetRow(asset, 0, true));
+      continue;
+    }
+    const owner = saved.sessions.find(s => s.protocol === "jumpserver" && s.id === id);
+    if (!owner) continue;
+    const current = canFavorite && config.id === id;
+    const label = saved.names[key] || owner.name + " · 收藏资产";
+    favoriteRows.push(<div className="favorite-row" key={key}>
+      <button className="jump-row session-item" style={{paddingLeft:26}} disabled={!!current && busy}
+        title={label + " · " + owner.name}
+        onClick={() => {
+          if (!current) return saved.onConnect(owner, key);
+          requestedFavorite.current = key;
+          void load();
+        }}>
+        <TreeIcon kind="ssh" />
+        <span className="session-name">{label}</span>
+      </button>
+    </div>);
+  }
+  return {favoriteRows, rows, notice, accountDialog, busy, refreshing: busy && !loadingAsset,
+    refresh:()=>load(undefined, true), count:filtered.length};
 }

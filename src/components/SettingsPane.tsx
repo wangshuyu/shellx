@@ -130,6 +130,7 @@ export function SettingsPane({
     transferPanelHeight: 190,
     sidebarWidth: 256,
     collapsedGroups: [],
+    favorites: [],
     showManagerOnStartup: false,
     customGroups: [],
     backupDirty: false,

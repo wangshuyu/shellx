@@ -84,6 +84,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub collapsed_groups: Vec<String>,
     #[serde(default)]
+    pub favorites: Vec<String>,
+    #[serde(default)]
+    pub favorite_asset_names: BTreeMap<String, String>,
+    #[serde(default)]
     pub show_manager_on_startup: bool,
     #[serde(default)]
     pub custom_groups: Vec<String>,
@@ -124,6 +128,8 @@ impl Default for AppSettings {
             transfer_panel_height: 190,
             sidebar_width: 256,
             collapsed_groups: Vec::new(),
+            favorites: Vec::new(),
+            favorite_asset_names: BTreeMap::new(),
             show_manager_on_startup: false,
             custom_groups: Vec::new(),
             backup_dirty: false,

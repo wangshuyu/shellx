@@ -1,3 +1,4 @@
+import { reuseNoticeFilter } from "../jumpDirect";
 import { QuickCommandMenu, pasteSafe, highlightOutput } from "./TerminalTools";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -77,6 +78,7 @@ export function TerminalPane({
   onClose,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const loginFilter = useRef<ReturnType<typeof reuseNoticeFilter> | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
@@ -322,13 +324,17 @@ export function TerminalPane({
 
     listen<{ tabId: string; data: string }>("ssh:output", (event) => {
       if (event.payload.tabId !== tabId) return;
-      term.write(base64ToBytes(event.payload.data));
+      const bytes = base64ToBytes(event.payload.data);
+      const output = loginFilter.current?.push(bytes) ?? bytes;
+      if (output.length) term.write(output);
     }).then((fn) => {
       if(termRef.current===term) unlistenOut = fn;else fn();
     });
 
     listen<{ tabId: string; reason: string }>("ssh:shell_closed", (event) => {
       if (event.payload.tabId !== tabId) return;
+      const tail = loginFilter.current?.flush();
+      if (tail?.length) term.write(tail);
       setReconnecting(false);
       if(!event.payload.reason.includes("SFTP 仍可用"))onStatusChange("disconnected",event.payload.reason);
       term.writeln(`\r\n\x1b[33m[${event.payload.reason}]\x1b[0m`);
@@ -356,14 +362,16 @@ export function TerminalPane({
   useEffect(() => {
     const subscriptions = [
       listen<string>("ssh:reconnecting", ({ payload }) => {
-        if (payload === tabId) setReconnecting(true);
+        if (payload !== tabId) return;
+        loginFilter.current = session.jumpDirect ? reuseNoticeFilter() : null;
+        setReconnecting(true);
       }),
       listen<string>("ssh:reconnected", ({ payload }) => {
         if (payload === tabId) setReconnecting(false);
       }),
     ];
     return () => subscriptions.forEach((p) => void p.then((stop) => stop()));
-  }, [tabId]);
+  }, [tabId, session.jumpDirect]);
   const [highlight, setHighlight] = useState(false);
   useEffect(() => {
     if (prefsReady && visible && highlight && termRef.current) return highlightOutput(termRef.current);
@@ -372,6 +380,7 @@ export function TerminalPane({
   useEffect(() => {
     if (!prefsReady) return;
     let cancelled = false;
+    loginFilter.current = session.jumpDirect ? reuseNoticeFilter() : null;
     const term = termRef.current;
     const fit = fitRef.current;
 

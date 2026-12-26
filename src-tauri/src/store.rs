@@ -55,6 +55,8 @@ pub struct JumpOptions {
     pub auto_login: bool,
     pub auto_sync: bool,
     pub graphical: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

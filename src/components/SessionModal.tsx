@@ -21,6 +21,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
   const [remember, setRemember] = useState(!!initial?.password);
   const [autoLogin, setAutoLogin] = useState(initial?.jump?.autoLogin ?? true);
   const [autoSync, setAutoSync] = useState(initial?.jump?.autoSync ?? true);
+  const [sshPort, setSshPort] = useState(String(initial?.jump?.sshPort ?? 2222));
   const [graphical, setGraphical] = useState(initial?.jump?.graphical ?? true);
   const [defaultMode, setDefaultMode] = useState<"shell" | "sftp">(initial?.defaultMode ?? "shell");
   const [host, setHost] = useState(initial?.host ?? "");
@@ -96,6 +97,10 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
       try { new URL("https://" + address + ":" + servicePort); }
       catch { setError("堡垒机地址无效"); return; }
     }
+    if (jump && (!/^\d+$/.test(sshPort) || Number(sshPort) < 1 || Number(sshPort) > 65535)) {
+      setError("堡垒机 SSH 端口应为 1 到 65535 的整数");
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
@@ -104,7 +109,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
         name: name.trim() || `${username.trim()}@${address}`,
         group: group.trim() || DEFAULT_GROUP,
         protocol,
-        jump: jump ? { autoLogin, autoSync, graphical } : undefined,
+        jump: jump ? { autoLogin, autoSync, graphical, sshPort: Number(sshPort) } : undefined,
         defaultMode: protocol === "ftp" ? "sftp" : defaultMode,
         host: address,
         port: servicePort,
@@ -206,7 +211,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
             </div>
           </div>
 
-          <div className="form-row">
+          <div className="form-row" style={jump ? {gridTemplateColumns:"1fr 90px 90px"} : undefined}>
             <div className="form-field">
               <label>{jump ? "堡垒机地址（IP / 域名 / URL）" : "主机地址 (IP / 域名)"}</label>
               <input
@@ -226,9 +231,13 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
               />
             </div>
             <div className="form-field">
-              <label>端口</label>
+              <label>{jump ? "HTTPS 端口" : "端口"}</label>
               <input value={port} disabled={jump && /^https?:\/\//i.test(host.trim())} onChange={(e) => { setPort(e.target.value); if (jump && initial?.password) setPassword(""); }} placeholder="22" />
             </div>
+            {jump && <div className="form-field">
+              <label>SSH 端口</label>
+              <input value={sshPort} inputMode="numeric" onChange={e => setSshPort(e.target.value)} />
+            </div>}
           </div>
 
           <div className="form-row" style={{ gridTemplateColumns: "1fr 1fr" }}>

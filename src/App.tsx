@@ -7,6 +7,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
+  ArrowRightToLine,
+  ListX,
   Globe,
   Columns2,
   Copy,
@@ -176,6 +178,17 @@ export default function App() {
     win.onResized(sync).then((fn) => { unlisten = fn; }).catch(() => {});
     return () => { unlisten?.(); };
   }, []);
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [favoriteAssetNames, setFavoriteAssetNames] = useState<Record<string,string>>({});
+  const saveFavoriteNames = (names: Record<string,string>) => {
+    setFavoriteAssetNames(names);
+    api.patchAppSettings({ favoriteAssetNames: names }).catch(console.error);
+  };
+  const toggleFavorite = (key: string) => {
+    const next = favorites.includes(key) ? favorites.filter(id => id !== key) : [...favorites, key];
+    setFavorites(next);
+    api.patchAppSettings({ favorites: next }).catch(console.error);
+  };
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const saveCollapsedGroups = (next: string[]) => {
     setCollapsedGroups(next);
@@ -393,6 +406,8 @@ export default function App() {
         setBackupChanges(cfg.backupDirty ? {} : null);
         setSidebarWidth(cfg.sidebarWidth);
         setCollapsedGroups(cfg.collapsedGroups ?? []);
+        setFavoriteAssetNames(cfg.favoriteAssetNames ?? {});
+        setFavorites(cfg.favorites ?? []);
         setShowOnStartup(cfg.showManagerOnStartup);
         if (cfg.showManagerOnStartup) {
           setManagerTabOpen(true);
@@ -440,8 +455,11 @@ export default function App() {
   const isSettingsActive = settingsTabOpen && activeTabId === SETTINGS_TAB_ID;
   const isManagerActive = managerTabOpen && activeTabId === MANAGER_TAB_ID;
   const jumpAsset = jumpSessions.find(s => JUMP_ID + s.id === activeTabId);
-  const isJumpActive = jumpOpen && (activeTabId === JUMP_ID || !!jumpAsset);
-  const jumpHidden = modalOpen || resizingSidebar || !!tabMenu || locked !== false;
+  const preparingActive = tabs.some(t => t.tabId === activeTabId && t.preparing);
+  const showGatewayLogin = activeTabId === JUMP_ID || (preparingActive && !gateway?.apiId && !gateway?.web);
+  const isJumpActive = jumpOpen && (showGatewayLogin || !!jumpAsset);
+  const [directPrompt, setDirectPrompt] = useState(false);
+  const jumpHidden = directPrompt || modalOpen || resizingSidebar || !!tabMenu || locked !== false;
   const showJumpDirectory = useCallback(() => {
     setSidebarOpen(true);
     setActiveTabId(current => {
@@ -466,7 +484,7 @@ export default function App() {
   const isSpecialTabActive = isJumpActive || isSettingsActive || isManagerActive;
 
   const activeTab = useMemo(
-    () => (isSpecialTabActive ? null : (tabs.find((t) => t.tabId === activeTabId) ?? null)),
+    () => (isSpecialTabActive ? null : (tabs.find((t) => !t.preparing && t.tabId === activeTabId) ?? null)),
     [tabs, activeTabId, isSpecialTabActive],
   );
 
@@ -535,7 +553,8 @@ export default function App() {
     setModalOpen(true);
   };
 
-  const openGateway = useCallback((config: SessionConfig, fresh = false, test = false) => {
+  const openGateway = useCallback((config: SessionConfig, options: { fresh?: boolean; test?: boolean; favoriteAssetKey?: string } = {}) => {
+    const { fresh = false, test = false, favoriteAssetKey } = options;
     if (!fresh && gateway && !gateway.test && gateway.config.id === config.id && config.id) {
       showJumpDirectory();
       return;
@@ -548,15 +567,15 @@ export default function App() {
     try { origin = new URL("https://" + config.host + ":" + config.port).origin; }
     catch { void message("堡垒机地址无效，请编辑会话"); return; }
     setGateway({config, origin, profile: fresh || !config.id ? crypto.randomUUID() : config.id,
-      deferred: !fresh && !test && !!config.id && !!config.jump?.autoLogin && !!config.password,
-      test, temporary: test || fresh || !config.id});
+      deferred: !favoriteAssetKey && !fresh && !test && !!config.id && !!config.jump?.autoLogin && !!config.password,
+      test, favoriteAssetKey, temporary: test || fresh || !config.id});
     setSidebarOpen(true);
     setActiveTabId(JUMP_ID);
   }, [gateway, jumpSessions.length, showJumpDirectory]);
 
-  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false) => {
+  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false, preparing?: AbortController) => {
     if (session.protocol === "jumpserver") {
-      openGateway(session, forceNew);
+      openGateway(session, { fresh: forceNew });
       return;
     }
     if (!forceNew) {
@@ -591,12 +610,13 @@ export default function App() {
               autoComplete="off"
             />
           </label>
-          <label>
+          {session.id && <label>
             <input name="remember" type="checkbox" defaultChecked />
             记住密码并保存到该会话
-          </label>
+          </label>}
         </>,
         ["连接"],
+        preparing?.signal,
       );
       if (!data) return;
       const password = String(data.get("password") ?? "");
@@ -612,6 +632,12 @@ export default function App() {
           console.error(e);
         }
       }
+    }
+    if (preparing) {
+      if (preparing.signal.aborted) return;
+      setTabs(prev => prev.map(tab => tab.preparing === preparing
+        ? { ...tab, session: resolved, preparing: undefined } : tab));
+      return true;
     }
     const newTab = createSessionTab(resolved);
     setTabs((prev) => [...prev, newTab]);
@@ -754,16 +780,24 @@ export default function App() {
     );
   }, [splitView, activeTab]);
 
-  const closeTab = async (tabId: string) => {
-    const target = tabs.find((t) => t.tabId === tabId);
-    if (target?.split) {
-      api.sshDisconnect(target.split.paneId).catch(() => {});
+  const releaseTab = (target: OpenTab) => {
+    if (target.preparing) {
+      target.preparing.abort();
+      return;
     }
-    if (target?.session.protocol === "ftp") {
-      api.ftpDisconnect(tabId).catch(() => {});
+    if (target.split) api.sshDisconnect(target.split.paneId).catch(() => {});
+    if (target.session.protocol === "ftp") {
+      api.ftpDisconnect(target.tabId).catch(() => {});
     } else {
-      api.sshDisconnect(tabId).catch(() => {});
+      api.sshDisconnect(target.tabId).catch(() => {});
     }
+  };
+
+  const closeTab = (tabId: string) => {
+    const target = tabs.find(t => t.tabId === tabId);
+    if (!target) return;
+    releaseTab(target);
+    if (target.preparing) return;
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.tabId === tabId);
       const next = prev.filter((t) => t.tabId !== tabId);
@@ -775,6 +809,40 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const showGatewayTab = jumpOpen && !gateway?.apiId && !gateway?.deferred;
+  const tabOrder = [
+    ...tabs.map(t => t.tabId),
+    ...(showGatewayTab ? [JUMP_ID] : []),
+    ...jumpSessions.map(s => JUMP_ID + s.id),
+    ...(managerTabOpen ? [MANAGER_TAB_ID] : []),
+    ...(settingsTabOpen ? [SETTINGS_TAB_ID] : []),
+  ];
+  const openTabMenu = (tabId: string) => (event: ReactMouseEvent) => {
+    event.preventDefault();
+    setTabMenu({tabId, x: Math.min(event.clientX, window.innerWidth - 180),
+      y: Math.min(event.clientY, window.innerHeight - 170)});
+  };
+  const menuIndex = tabMenu ? tabOrder.indexOf(tabMenu.tabId) : -1;
+  const rightTabs = menuIndex < 0 ? [] : tabOrder.slice(menuIndex + 1);
+  const otherTabs = tabOrder.filter(id => id !== tabMenu?.tabId);
+  const closeSelectedTabs = (ids: string[]) => {
+    if (!tabMenu || menuIndex < 0) return;
+    const closing = new Set(ids);
+    const remainingAssets = jumpSessions.filter(s => !closing.has(JUMP_ID + s.id));
+    const remainingTabs = tabs.filter(t => !closing.has(t.tabId));
+    for (const tab of tabs) if (closing.has(tab.tabId)) releaseTab(tab);
+    setTabs(remainingTabs);
+    setJumpSessions(remainingAssets);
+    if (closing.has(MANAGER_TAB_ID)) setManagerTabOpen(false);
+    if (closing.has(SETTINGS_TAB_ID)) setSettingsTabOpen(false);
+    // A retained web session still needs its gateway.
+    if (closing.has(JUMP_ID) && !remainingAssets.length && !remainingTabs.some(t => t.preparing)) {
+      setGateway(null);
+    }
+    setActiveTabId(tabMenu.tabId);
+    setTabMenu(null);
   };
 
   const updateTabStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
@@ -867,7 +935,7 @@ export default function App() {
 
     if (gateway && (saved.id === gateway.config.id || (!gateway.config.id && saved.protocol === "jumpserver"))) closeJump();
     if (saved.protocol === "jumpserver") {
-      if (connectNow) openGateway(once ? {...saved, password:once} : saved, !!once || saved.id === gateway?.config.id);
+      if (connectNow) openGateway(once ? {...saved, password:once} : saved, { fresh: !!once || saved.id === gateway?.config.id });
       return;
     }
     // Sync updated properties to any already-open tabs for this session
@@ -1052,19 +1120,36 @@ export default function App() {
 
         <div style={{display: sidebarOpen ? "contents" : "none"}}>
             <SessionSidebar
+              favorites={favorites}
+              favoriteAssetNames={favoriteAssetNames}
+              saveFavoriteNames={saveFavoriteNames}
+              onToggleFavorite={toggleFavorite}
               collapsedGroups={collapsedGroups}
               onCollapsedChange={saveCollapsedGroups}
               onAddGateway={addGateway}
               jump={gateway ? {
-                gateway, active: jumpAsset?.id ?? null, home: showJumpDirectory,
-                authenticate: () => {
-                  setGateway(prev => prev?.profile === gateway.profile ? {...prev, deferred:false} : prev);
-                  setActiveTabId(JUMP_ID);
+                setDirectPrompt,
+                beginSSH: (key, name) => {
+                  const existing = tabs.find(tab => tab.jumpAssetKey === key);
+                  if (existing) {
+                    setActiveTabId(existing.tabId);
+                    return;
+                  }
+                  const preparing = new AbortController();
+                  const tab = createSessionTab({ ...gateway.config, id:"", name, protocol:"ssh", defaultMode:"shell" });
+                  preparing.signal.addEventListener("abort", () => {
+                    setTabs(prev => prev.filter(t => t.preparing !== preparing));
+                    setActiveTabId(current => current === tab.tabId ? activeTabId : current);
+                  }, { once: true });
+                  setTabs(prev => [...prev, { ...tab, jumpAssetKey:key, preparing }]);
+                  setActiveTabId(tab.tabId);
+                  return preparing;
                 },
-                logout: jumpSessions.length ? undefined : closeJump,
-                useWeb: jumpSessions.length ? undefined : () => {
-                  setGateway({...gateway, web:true, apiId:undefined});
-                  setActiveTabId(JUMP_ID);
+                openSSH: (session, preparing) => openSessionTab(session, true, preparing),
+                gateway, active: jumpAsset?.id ?? null,
+                authenticate: (keepTab) => {
+                  setGateway(prev => prev?.profile === gateway.profile ? {...prev, deferred:false} : prev);
+                  if (!keepTab) setActiveTabId(JUMP_ID);
                 },
                 open: session => {
                   setJumpSessions(prev => prev.some(s => s.id === session.id) ? prev : [...prev, session]);
@@ -1075,6 +1160,7 @@ export default function App() {
               sessions={sessions}
               groups={existingGroups}
               onConnect={(s) => openSessionTab(s, false)}
+              onConnectFavoriteGateway={(s, favoriteAssetKey) => openGateway(s, { favoriteAssetKey })}
               onConnectNewTab={(s) => openSessionTab(s, true)}
               onEdit={(s) => {
                 setEditingSession(s);
@@ -1102,16 +1188,12 @@ export default function App() {
             {tabs.map((tab) => (
               <div
                 key={tab.tabId}
+                ref={tab.jumpAssetKey && tab.tabId === activeTabId ? el => {
+                  el?.scrollIntoView({block:"nearest", inline:"nearest"});
+                } : undefined}
                 className={`host-tab ${tab.tabId === activeTabId ? "active" : ""}`}
                 onClick={() => setActiveTabId(tab.tabId)}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setTabMenu({
-                    tabId: tab.tabId,
-                    x: Math.min(event.clientX, window.innerWidth - 170),
-                    y: Math.min(event.clientY, window.innerHeight - 170),
-                  });
-                }}
+                onContextMenu={openTabMenu(tab.tabId)}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
                 }}
@@ -1124,6 +1206,11 @@ export default function App() {
               >
                 <span className={`status-dot ${tab.status}`} />
                 <span className="host-tab-title">{tab.session.name}</span>
+                {tab.jumpAssetKey && tab.status === "connecting" && (
+                  <small role="status" style={{flexShrink:0,color:"var(--warning)"}}>
+                    {tab.preparing ? "加载中…" : "连接中…"}
+                  </small>
+                )}
                 <button
                   className="icon-btn"
                   style={{ width: 18, height: 18 }}
@@ -1138,8 +1225,9 @@ export default function App() {
               </div>
             ))}
 
-            {jumpOpen && !gateway?.apiId && !gateway?.deferred && (
+            {showGatewayTab && (
               <div className={`host-tab ${activeTabId === JUMP_ID ? "active" : ""}`}
+                onContextMenu={openTabMenu(JUMP_ID)}
                 onClick={() => setActiveTabId(JUMP_ID)}
                 onAuxClick={e => { if (e.button === 1 && !jumpSessions.length) closeJump(); }}>
                 <Globe size={13} className="host-tab-icon" />
@@ -1152,6 +1240,7 @@ export default function App() {
             )}
             {jumpSessions.map(s => (
               <div key={s.id} className={`host-tab ${jumpAsset === s ? "active" : ""}`}
+                onContextMenu={openTabMenu(JUMP_ID + s.id)}
                 onClick={() => setActiveTabId(JUMP_ID + s.id)}
                 onAuxClick={e => { if (e.button === 1) closeAsset(s.id); }}>
                 <Globe size={13} /><span className="host-tab-title" title={s.protocol.toUpperCase() + " · " + s.address}>{s.name || s.address}</span>
@@ -1162,6 +1251,7 @@ export default function App() {
               <div
                 key={MANAGER_TAB_ID}
                 className={`host-tab ${isManagerActive ? "active" : ""}`}
+                onContextMenu={openTabMenu(MANAGER_TAB_ID)}
                 onClick={() => setActiveTabId(MANAGER_TAB_ID)}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
@@ -1193,6 +1283,7 @@ export default function App() {
               <div
                 key={SETTINGS_TAB_ID}
                 className={`host-tab ${isSettingsActive ? "active" : ""}`}
+                onContextMenu={openTabMenu(SETTINGS_TAB_ID)}
                 onClick={() => setActiveTabId(SETTINGS_TAB_ID)}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
@@ -1229,35 +1320,39 @@ export default function App() {
             </button>
           </div>
 
-          {tabMenu && menuTab && (
+          {tabMenu && menuIndex >= 0 && (
             <div
               className="ctx-menu"
               style={{ left: tabMenu.x, top: tabMenu.y }}
               onPointerDown={(event) => event.stopPropagation()}
               onContextMenu={(event) => event.preventDefault()}
             >
-              <button
-                type="button"
-                className="ctx-item"
+              <button className="ctx-item" disabled={tabMenu.tabId === JUMP_ID && !!jumpSessions.length}
                 onClick={() => {
                   setTabMenu(null);
-                  closeTab(menuTab.tabId);
-                }}
-              >
-                <X size={13} />
-                关闭
+                  const id = tabMenu.tabId;
+                  if (menuTab) closeTab(id);
+                  else if (id === SETTINGS_TAB_ID) closeSettingsTab();
+                  else if (id === MANAGER_TAB_ID) closeManagerTab();
+                  else if (id === JUMP_ID) closeJump();
+                  else closeAsset(id.slice(JUMP_ID.length));
+                }}>
+                <X size={13} />关闭
               </button>
-              <button
-                type="button"
-                className="ctx-item"
-                onClick={() => {
+              <button className="ctx-item" disabled={!rightTabs.length} onClick={() => closeSelectedTabs(rightTabs)}>
+                <ArrowRightToLine size={13} />关闭右侧全部
+              </button>
+              <button className="ctx-item" disabled={!otherTabs.length} onClick={() => closeSelectedTabs(otherTabs)}>
+                <ListX size={13} />关闭其它标签
+              </button>
+              {menuTab && !menuTab.preparing && (
+                <button className="ctx-item" onClick={() => {
                   setTabMenu(null);
                   openSessionTab({ ...menuTab.session, defaultMode: menuTab.mode }, true);
-                }}
-              >
-                <Copy size={13} />
-                复制标签
-              </button>
+                }}>
+                  <Copy size={13} />复制标签
+                </button>
+              )}
             </div>
           )}
 
@@ -1317,6 +1412,7 @@ export default function App() {
             style={{ display: isSpecialTabActive ? "none" : undefined }}
           >
             {tabs.map((tab) => {
+              if (tab.preparing) return null;
               const isActive = !isSpecialTabActive && tab.tabId === activeTabId;
               const isSplit = isActive && splitView && tab.session.protocol !== "ftp";
               const showTerminal = isActive && (isSplit || tab.mode === "shell");
@@ -1442,7 +1538,7 @@ export default function App() {
           </div>
         )}
         {gateway && <JumpHome key={gateway.profile} gateway={gateway} hasAssets={!!jumpSessions.length}
-          active={activeTabId === JUMP_ID} hidden={jumpHidden}
+          active={showGatewayLogin} hidden={jumpHidden}
           change={update=>setGateway(prev => prev?.profile === gateway.profile ? {...prev, ...update} : prev)} />}
         {gateway && jumpSessions.map(s => <JumpServerPane gateway={gateway} key={s.id} session={s} active={s === jumpAsset} hidden={jumpHidden} />)}
         <SessionManagerPane
@@ -1478,7 +1574,7 @@ export default function App() {
           onToggleShowOnStartup={handleToggleShowOnStartup}
         />
 
-        {!activeTab && !isSpecialTabActive && (
+        {!activeTab && !isSpecialTabActive && !preparingActive && (
           <div className="empty-state">
             <h2>ShellX · SSH &amp; SFTP 工作台</h2>
             <p>
@@ -1542,7 +1638,7 @@ export default function App() {
           onTest={config => {
             if (jumpSessions.length) { void message("请先关闭资产标签再测试连接"); return; }
             setModalOpen(false);
-            openGateway(config, true, true);
+            openGateway(config, { fresh: true, test: true });
           }}
           onSave={handleSaveSession}
         />

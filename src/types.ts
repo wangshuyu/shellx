@@ -7,7 +7,8 @@ export interface SessionConfig {
   name: string;
   group: string;
   protocol: Protocol;
-  jump?: { autoLogin: boolean; autoSync: boolean; graphical: boolean };
+  jumpDirect?: boolean;
+  jump?: { autoLogin: boolean; autoSync: boolean; graphical: boolean; sshPort?: number };
   defaultMode: TabMode;
   host: string;
   port: number;
@@ -32,6 +33,8 @@ export interface ShellSplitPane {
 export interface OpenTab {
   tabId: string;
   slotKey?: string;
+  jumpAssetKey?: string;
+  preparing?: AbortController;
   session: SessionConfig;
   mode: TabMode;
   status: ConnStatus;
@@ -83,6 +86,8 @@ export interface AppSettings {
   transferPanelHeight: number;
   sidebarWidth: number;
   collapsedGroups: string[];
+  favorites: string[];
+  favoriteAssetNames?: Record<string, string>;
   showManagerOnStartup: boolean;
   customGroups: string[];
   backupDirty: boolean;
