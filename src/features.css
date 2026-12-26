@@ -198,7 +198,7 @@
 }
 .tree-icon { flex-shrink: 0; fill: currentColor; fill-opacity: 0.09; }
 .tree-icon-folder { color: #ffb900; fill: #ffda58; fill-opacity: 1; }
-.tree-icon-ssh { color: #e2e6eb; }
+.tree-icon-ssh { color: #a3abb5; }
 .tree-icon-ftp { color: #45c878; fill: none; }
 .tree-icon-jumpserver, .tree-icon-monitor { color: #38a9ff; }
 
