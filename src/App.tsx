@@ -176,6 +176,11 @@ export default function App() {
     win.onResized(sync).then((fn) => { unlisten = fn; }).catch(() => {});
     return () => { unlisten?.(); };
   }, []);
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+  const saveCollapsedGroups = (next: string[]) => {
+    setCollapsedGroups(next);
+    api.patchAppSettings({ collapsedGroups: next }).catch(console.error);
+  };
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [backupChanges, setBackupChanges] = useState<{ changedAt?: number } | null>();
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -387,6 +392,7 @@ export default function App() {
         setCustomGroups(cfg.customGroups.map((g) => g.trim()).filter(Boolean));
         setBackupChanges(cfg.backupDirty ? {} : null);
         setSidebarWidth(cfg.sidebarWidth);
+        setCollapsedGroups(cfg.collapsedGroups ?? []);
         setShowOnStartup(cfg.showManagerOnStartup);
         if (cfg.showManagerOnStartup) {
           setManagerTabOpen(true);
@@ -487,6 +493,9 @@ export default function App() {
     setCustomGroups(groups);
     setBackupChanges({ changedAt: Math.floor(Date.now() / 1000) });
     if (oldName) {
+      if (collapsedGroups.includes(oldName)) {
+        saveCollapsedGroups(collapsedGroups.flatMap(name => name === oldName ? (newName ? [newName] : []) : [name]));
+      }
       const move = (s: SessionConfig) =>
         s.group.trim() === oldName ? { ...s, group: newName ?? DEFAULT_GROUP } : s;
       setSessions((prev) => prev.map(move));
@@ -1043,6 +1052,8 @@ export default function App() {
 
         <div style={{display: sidebarOpen ? "contents" : "none"}}>
             <SessionSidebar
+              collapsedGroups={collapsedGroups}
+              onCollapsedChange={saveCollapsedGroups}
               onAddGateway={addGateway}
               jump={gateway ? {
                 gateway, active: jumpAsset?.id ?? null, home: showJumpDirectory,

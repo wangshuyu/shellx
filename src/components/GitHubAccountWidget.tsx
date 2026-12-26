@@ -270,6 +270,18 @@ export function GitHubAccountWidget({
   const label = comparison?.label ?? (checking ? "正在检查云备份…" : "暂时无法检查云备份");
   const unsynced = backupChanges && (!check?.identical || backupChanges.changedAt != null);
   const needsAttention = comparison?.differs || unsynced;
+  const localNewer = label === "本地较新";
+  const cloudNewer = label === "云端较新";
+  const conflict = comparison?.bothChanged;
+  const tone = conflict || check === null ? "error"
+    : needsAttention || (check && !check.cloudAt) ? "warning"
+    : checking ? "pending" : "success";
+  const backupStatus = (
+    <strong role="status" className={`gh-backup-status ${tone}`}>
+      {conflict ? `${label}，两边都有改动，备份或恢复会覆盖另一边。`
+        : localNewer || cloudNewer ? "较新" : label}
+    </strong>
+  );
   const gistId = check ? check.gistId : status.gistId;
   let backupGistUrl: string | null = null;
   if (gistId) {
@@ -311,15 +323,17 @@ export function GitHubAccountWidget({
               </div>
 
               <div className="gh-backup-meta">
-                <div className="gh-backup-row" role="status">
-                  <strong>{label}</strong>
-                  {unsynced && <span className="gh-dirty-badge">本地未备份</span>}
-                </div>
-                {comparison?.bothChanged && <span>两边都有改动，备份或恢复会覆盖另一边。</span>}
+                {(conflict || (!localNewer && !cloudNewer)) && backupStatus}
                 {check && (
                   <>
-                    <span>本地版本：{comparison?.localAt ? formatBackupTime(comparison.localAt) : "无时间记录"}</span>
-                    <span>云端备份：{formatBackupTime(check.cloudAt ?? undefined)}</span>
+                    <div className="gh-backup-row">
+                      <span>本地版本：{comparison?.localAt ? formatBackupTime(comparison.localAt) : "无时间记录"}</span>
+                      {!conflict && localNewer && backupStatus}
+                    </div>
+                    <div className="gh-backup-row">
+                      <span>云端备份：{formatBackupTime(check.cloudAt ?? undefined)}</span>
+                      {!conflict && cloudNewer && backupStatus}
+                    </div>
                   </>
                 )}
                 {backupGistUrl && (

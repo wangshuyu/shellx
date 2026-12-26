@@ -82,6 +82,8 @@ pub struct AppSettings {
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: u32,
     #[serde(default)]
+    pub collapsed_groups: Vec<String>,
+    #[serde(default)]
     pub show_manager_on_startup: bool,
     #[serde(default)]
     pub custom_groups: Vec<String>,
@@ -121,6 +123,7 @@ impl Default for AppSettings {
             sftp_split_ratio: 50.0,
             transfer_panel_height: 190,
             sidebar_width: 256,
+            collapsed_groups: Vec::new(),
             show_manager_on_startup: false,
             custom_groups: Vec::new(),
             backup_dirty: false,

@@ -82,6 +82,7 @@ export interface AppSettings {
   sftpSplitRatio: number;
   transferPanelHeight: number;
   sidebarWidth: number;
+  collapsedGroups: string[];
   showManagerOnStartup: boolean;
   customGroups: string[];
   backupDirty: boolean;

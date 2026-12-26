@@ -2094,10 +2094,6 @@ select:focus {
   box-shadow: 0 4px 14px #0006;
 }
 
-.gh-backup-row strong {
-  color: var(--text-primary);
-}
-
 .gh-popover {
   position: absolute;
   left: 0;
@@ -2227,16 +2223,15 @@ select:focus {
   gap: 6px;
 }
 
-.gh-dirty-badge {
+.gh-backup-status {
   flex-shrink: 0;
-  font-size: 10.5px;
-  line-height: 1;
-  padding: 2px 5px;
-  border-radius: 4px;
-  color: #fbbf24;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  font-size: 13px;
+  color: var(--text-primary);
 }
+
+.gh-backup-status.warning { color: #facc15; }
+.gh-backup-status.error { color: #ff8080; }
+.gh-backup-status.success { color: #4ade80; }
 
 .gh-gist-link {
   width: 100%;

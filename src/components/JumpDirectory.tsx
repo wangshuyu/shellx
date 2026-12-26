@@ -27,7 +27,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
   const gateway = jump?.gateway;
   const config = gateway?.config;
   const { origin, profile, apiId, web } = gateway ?? {};
-  const pending = useRef<{asset?:Asset} | undefined>(undefined);
+  const pending = useRef<{asset?:Asset; manual:boolean} | undefined>(undefined);
   const cacheKey = {profile:config?.id, origin, username:config?.username};
   const request = useRef(0);
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -38,14 +38,23 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
   const [message, setMessage] = useState(apiId ? "点击刷新加载资产" : web ? "网页登录后刷新目录" : "等待 API 登录");
   const [choice, choose] = useState<{asset: Asset; protocol: string; accounts: Account[]}>();
 
-  async function load(asset?: Asset) {
+  const [refreshStatus, setRefreshStatus] = useState("");
+  useEffect(() => {
+    if (!refreshStatus) return;
+    const timer = setTimeout(() => setRefreshStatus(""), 3500);
+    return () => clearTimeout(timer);
+  }, [refreshStatus]);
+
+  async function load(asset?: Asset, manual = false) {
     if (!jump || !config) return;
     if (!apiId && !web) {
-      pending.current = {asset};
+      pending.current = {asset, manual};
+      if (manual) setRefreshStatus("登录后将刷新资产");
       jump.authenticate();
       return;
     }
     const seq = ++request.current;
+    setRefreshStatus("");
     setBusy(true);
     choose(undefined);
     setMessage("");
@@ -72,6 +81,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
         }
         setTree(next);
         setAssets(data.assets);
+        if (manual && next) setRefreshStatus(`已刷新 · 共 ${data.assets.length} 项资产`);
         if (!data.assets.length) setMessage("当前组织暂无授权资产");
         return;
       }
@@ -86,6 +96,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
     } catch (error) {
       if (seq !== request.current) return;
 
+      if (manual) setRefreshStatus("刷新失败，请查看下方提示");
       setMessage(apiId ? String(error) : /工作台未就绪|请先登录|目录请求超时/.test(String(error))
         ? "等待工作台登录。若显示证书警告，请先联系管理员核验证书。"
         : "请在工作台登录后刷新目录，或检查资产权限");
@@ -101,6 +112,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
 
   useEffect(() => {
     pending.current = undefined;
+    setRefreshStatus("");
     setAssets([]);
     setTree(undefined);
     setBusy(false);
@@ -128,7 +140,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       const timer = setTimeout(() => {
         const action = pending.current;
         pending.current = undefined;
-        void load(action?.asset);
+        void load(action?.asset, action?.manual);
       }, 0);
       return () => { request.current++; clearTimeout(timer); };
     }
@@ -190,6 +202,6 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       </div>}
     </div>;
   return {rows, overlay, busy, flat, toggleFlat:()=>setFlat(v=>!v),
-    refresh:()=>load(), count:filtered.length, hasTree:!!tree};
+    refreshStatus, refresh:()=>load(undefined, true), count:filtered.length, hasTree:!!tree};
 
 }

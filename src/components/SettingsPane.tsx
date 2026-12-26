@@ -129,6 +129,7 @@ export function SettingsPane({
     sftpSplitRatio: 50,
     transferPanelHeight: 190,
     sidebarWidth: 256,
+    collapsedGroups: [],
     showManagerOnStartup: false,
     customGroups: [],
     backupDirty: false,

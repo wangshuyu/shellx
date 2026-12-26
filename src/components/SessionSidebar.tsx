@@ -23,6 +23,8 @@ import type { SessionConfig } from "../types";
 interface Props {
   jump?: JumpControls;
   onAddGateway: (group?: string) => void;
+  collapsedGroups: string[];
+  onCollapsedChange: (groups: string[]) => void;
   width: number;
   sessions: SessionConfig[];
   groups: string[];
@@ -43,7 +45,7 @@ type SidebarMenu =
   | { kind: "blank"; x: number; y: number };
 
 export function SessionSidebar({
-  jump, onAddGateway,
+  jump, onAddGateway, collapsedGroups, onCollapsedChange,
   width,
   sessions,
   groups,
@@ -58,7 +60,9 @@ export function SessionSidebar({
   onAddSession,
 }: Props) {
   const [keyword, setKeyword] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const expandGroup = (group: string) => {
+    if (collapsedGroups.includes(group)) onCollapsedChange(collapsedGroups.filter(name => name !== group));
+  };
   const gateway = jump?.gateway;
   const directory = useJumpDirectory(jump, keyword);
   const [folded, setFolded] = useState(false);
@@ -72,7 +76,7 @@ export function SessionSidebar({
     setFolded(false);
     setKeyword("");
     const group = gateway.config.group.trim() || DEFAULT_GROUP;
-    setCollapsed(prev => ({...prev, [group]:false}));
+    expandGroup(group);
     const frame = requestAnimationFrame(()=>gatewayRow.current?.scrollIntoView({block:"nearest"}));
     return () => cancelAnimationFrame(frame);
   }, [gateway?.profile]);
@@ -105,7 +109,7 @@ export function SessionSidebar({
     setMoving(true);
     try {
       await onMove(session, target);
-      setCollapsed((prev) => ({ ...prev, [group]: false }));
+      expandGroup(group);
       const q = keyword.trim().toLowerCase();
       if (q && ![session.name, session.host, folderLabel(group)].some((v) => v.toLowerCase().includes(q))) {
         setKeyword("");
@@ -258,8 +262,13 @@ export function SessionSidebar({
   );
 
   const toggleGroup = (group: string) => {
-    const toggle = keyword.trim() ? setSearchCollapsed : setCollapsed;
-    toggle((prev) => ({ ...prev, [group]: prev[group] !== true }));
+    if (keyword.trim()) {
+      setSearchCollapsed(prev => ({ ...prev, [group]: !prev[group] }));
+    } else if (collapsedGroups.includes(group)) {
+      expandGroup(group);
+    } else {
+      onCollapsedChange([...collapsedGroups, group]);
+    }
   };
 
   return (
@@ -290,7 +299,7 @@ export function SessionSidebar({
           </div>
         ) : (
           grouped.map(([group, items]) => {
-            const isCollapsed = (keyword.trim() ? searchCollapsed : collapsed)[group] === true;
+            const isCollapsed = keyword.trim() ? searchCollapsed[group] === true : collapsedGroups.includes(group);
             return (
               <div
                 key={group}
@@ -372,12 +381,17 @@ export function SessionSidebar({
                         <button className="icon-btn" title="刷新授权资产" disabled={directory.busy}
                           onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
                           onClick={()=>{setFolded(false);setSearchFolded(false);void directory.refresh();}}>
-                          <RefreshCw size={13}/>
+                          <RefreshCw className={directory.busy ? "spin" : undefined} size={13}/>
                         </button>
                       </>}
                     </div>
                     {isGateway(item) && gatewayExpanded && <>
                       {gateway?.test && <button className="btn" onClick={()=>onEdit(gateway.config)}>测试中 · 返回编辑并保存</button>}
+                      {(directory.busy || directory.refreshStatus) && (
+                        <div role="status" style={{padding:"4px 8px 4px 32px", fontSize:12, color:"var(--text-primary)"}}>
+                          {directory.busy ? "正在加载资产…" : directory.refreshStatus}
+                        </div>
+                      )}
                       {directory.rows}
                     </>}
                     </Fragment>
