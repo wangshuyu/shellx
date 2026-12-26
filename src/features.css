@@ -228,4 +228,5 @@
 }
 .favorite-star { flex: 0 0 24px; }
 .favorite-star[aria-pressed="true"] { color: var(--warning); }
+[data-favorites] .favorite-row:not(:hover) > .favorite-star:not(:focus-visible) { opacity: 0; }
 :where(.session-item, .favorite-row):not(:hover) > .favorite-star[aria-pressed="false"]:not(:focus-visible) { opacity: 0; }

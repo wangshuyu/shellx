@@ -369,6 +369,7 @@ export function SessionSidebar({
                     setMenu({kind:"session", session:item, x:e.clientX, y:e.clientY});
                   }}>
                   <SessionLabel item={item} />
+                  {star("session:" + item.id)}
                 </div>
               ))}
               {directory.favoriteRows}

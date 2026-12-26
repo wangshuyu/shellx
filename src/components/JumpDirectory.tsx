@@ -247,7 +247,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
         <TreeIcon kind={a.windows ? "monitor" : "ssh"} />
         <span className={shortcut ? "session-name" : "jump-asset-name"}>{a.name || a.address}</span>
       </button>
-      {!shortcut && canFavorite && star(favoriteKey(a))}
+      {canFavorite && star(favoriteKey(a))}
     </div>;
   function renderBranch(branch:Branch,depth:number):ReactNode {
     return <>
@@ -306,6 +306,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
         <TreeIcon kind="ssh" />
         <span className="session-name">{label}</span>
       </button>
+      {star(key)}
     </div>);
   }
   return {favoriteRows, rows, notice, accountDialog, busy, refreshing: busy && !loadingAsset,
