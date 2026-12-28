@@ -2,6 +2,7 @@ import { DEFAULT_GROUP, folderLabel } from "../sessionFolders";
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { X } from "lucide-react";
+import { normalizePrivateKeyPath } from "../privateKeyPath";
 import type { SessionConfig } from "../types";
 
 interface Props {
@@ -42,7 +43,7 @@ export function SessionModal({ initial, defaultGroup, existingGroups, onClose, o
       title: "选择 SSH 私钥文件",
     });
     if (typeof selected === "string") {
-      setPrivateKeyPath(selected);
+      setPrivateKeyPath(normalizePrivateKeyPath(selected));
     }
   };
 

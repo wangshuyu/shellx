@@ -241,7 +241,7 @@ export function SftpPane({
   const [syncParents, setSyncParents] = useState<SyncParent[] | null>(null);
   const syncBrowse = syncParents !== null;
   const [compare, setCompare] = useState(false);
-  const [alignByName, setAlignByName] = useState(true);
+  const [alignByName, setAlignByName] = useState(false);
   const [diffSources, setDiffSources] = useState<[DiffSource, DiffSource] | null>(null);
   const [onlyDifferences, setOnlyDifferences] = useState(false);
   const syncing = useRef(false);

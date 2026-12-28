@@ -6,6 +6,7 @@ use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -535,6 +536,142 @@ pub async fn ssh_connect(
     Ok(())
 }
 
+fn join_relative_path(base: &Path, rest: &str) -> PathBuf {
+    let mut path = base.to_path_buf();
+    for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+        path.push(part);
+    }
+    path
+}
+
+fn extract_ssh_subpath(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = &raw[2..];
+        let mut iter = rest.split(['/', '\\']).filter(|p| !p.is_empty());
+        let first = iter.next()?;
+        let _user = iter.next()?;
+        let ssh_dir = iter.next()?;
+        if first.eq_ignore_ascii_case("users") && ssh_dir.eq_ignore_ascii_case(".ssh") {
+            let marker = format!("{ssh_dir}");
+            if let Some(pos) = rest
+                .to_ascii_lowercase()
+                .find(&format!("/{}/", marker.to_ascii_lowercase()))
+                .or_else(|| {
+                    rest.to_ascii_lowercase()
+                        .find(&format!("\\{}\\", marker.to_ascii_lowercase()))
+                })
+                .or_else(|| {
+                    rest.to_ascii_lowercase()
+                        .find(&format!("/{}\\", marker.to_ascii_lowercase()))
+                })
+                .or_else(|| {
+                    rest.to_ascii_lowercase()
+                        .find(&format!("\\{}/", marker.to_ascii_lowercase()))
+                })
+            {
+                let sub = &rest[pos + marker.len() + 2..];
+                if !sub.is_empty() {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+    if let Some(rest) = raw
+        .strip_prefix("/Users/")
+        .or_else(|| raw.strip_prefix("/home/"))
+    {
+        let (_, after_user) = rest.split_once('/')?;
+        let sub = after_user.strip_prefix(".ssh/")?;
+        if !sub.is_empty() {
+            return Some(sub);
+        }
+    }
+    None
+}
+
+fn resolve_private_key_path_with_home(raw: &str, home: Option<&Path>) -> PathBuf {
+    let trimmed = raw.trim();
+    let expanded = if let Some(home) = home {
+        if trimmed == "~" {
+            Some(home.to_path_buf())
+        } else if let Some(rest) = trimmed
+            .strip_prefix("~/")
+            .or_else(|| trimmed.strip_prefix("~\\"))
+        {
+            Some(join_relative_path(home, rest))
+        } else if trimmed.len() >= 13
+            && trimmed[..13].eq_ignore_ascii_case("%USERPROFILE%")
+            && (trimmed.len() == 13
+                || trimmed[13..].starts_with(['/', '\\']))
+        {
+            Some(join_relative_path(home, &trimmed[13..]))
+        } else if let Some(rest) = trimmed
+            .strip_prefix("$HOME")
+            .filter(|r| r.is_empty() || r.starts_with(['/', '\\']))
+        {
+            Some(join_relative_path(home, rest))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let candidate = expanded.unwrap_or_else(|| PathBuf::from(trimmed));
+    if !candidate.exists() {
+        if let (Some(home), Some(sub)) = (home, extract_ssh_subpath(trimmed)) {
+            let fallback = join_relative_path(&home.join(".ssh"), sub);
+            if fallback.exists() {
+                return fallback;
+            }
+        }
+    }
+    candidate
+}
+
+fn resolve_private_key_path(raw: &str) -> PathBuf {
+    resolve_private_key_path_with_home(raw, dirs::home_dir().as_deref())
+}
+
+#[test]
+fn resolves_portable_private_key_paths() {
+    let home = Path::new("C:\\Users\\alice");
+    assert_eq!(
+        resolve_private_key_path_with_home("~/.ssh/id_ed25519", Some(home)),
+        home.join(".ssh").join("id_ed25519")
+    );
+    assert_eq!(
+        resolve_private_key_path_with_home("~\\.ssh\\id_rsa", Some(home)),
+        home.join(".ssh").join("id_rsa")
+    );
+    assert_eq!(
+        resolve_private_key_path_with_home("%USERPROFILE%\\.ssh\\id_ed25519", Some(home)),
+        home.join(".ssh").join("id_ed25519")
+    );
+    assert_eq!(
+        resolve_private_key_path_with_home("$HOME/.ssh/id_ed25519", Some(home)),
+        home.join(".ssh").join("id_ed25519")
+    );
+}
+
+#[test]
+fn falls_back_to_current_user_ssh_dir_for_other_windows_user() {
+    let temp = std::env::temp_dir().join(format!("shellx-ssh-test-{}", std::process::id()));
+    let ssh_dir = temp.join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    let key_file = ssh_dir.join("id_ed25519");
+    std::fs::write(&key_file, "dummy").unwrap();
+
+    let resolved = resolve_private_key_path_with_home(
+        "C:\\Users\\nonexistent_other_user\\.ssh\\id_ed25519",
+        Some(&temp),
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+
+    assert_eq!(resolved, key_file);
+}
+
 async fn authenticate(
     handle: &mut Handle<SshHandler>,
     config: &SessionConfig,
@@ -546,11 +683,12 @@ async fn authenticate(
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| "请选择私钥文件".to_string())?;
+        let resolved_key_path = resolve_private_key_path(key_path);
 
         let passphrase = config.passphrase.as_deref().filter(|p| !p.is_empty());
 
-        let key =
-            load_secret_key(key_path, passphrase).map_err(|e| format!("加载私钥失败: {e}"))?;
+        let key = load_secret_key(&resolved_key_path, passphrase)
+            .map_err(|e| format!("加载私钥失败 ({}): {e}", resolved_key_path.display()))?;
 
         let hash_alg = handle
             .best_supported_rsa_hash()
