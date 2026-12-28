@@ -1,4 +1,5 @@
 import { TreeIcon } from "./TreeIcon";
+import { sidebarConnection } from "../sidebarConnection";
 import { promptForm } from "./Prompt";
 import { directSession, jumpAssetKey, favoriteGatewayId, favoriteNames } from "../jumpDirect";
 import type { SessionConfig } from "../types";
@@ -243,7 +244,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
   const assetRow = (a:Asset,depth:number, shortcut = false) => <div className="favorite-row" key={shortcut ? favoriteKey(a) : a.id}>
       <button style={{paddingLeft:shortcut ? 26 : 48 + depth*14}} disabled={busy}
         className={`jump-row session-item ${jump?.active===a.id?"active":""}`}
-        title={a.name+" · "+a.address} onClick={()=>load(a, false, !a.windows)}>
+        {...sidebarConnection(a.name+" · "+a.address, () => load(a, false, !a.windows))}>
         <TreeIcon kind={a.windows ? "monitor" : "ssh"} />
         <span className={shortcut ? "session-name" : "jump-asset-name"}>{a.name || a.address}</span>
       </button>
@@ -297,12 +298,11 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
     const label = saved.names[key] || owner.name + " · 收藏资产";
     favoriteRows.set(key, <div className="favorite-row" key={key}>
       <button className="jump-row session-item" style={{paddingLeft:26}} disabled={!!current && busy}
-        title={label + " · " + owner.name}
-        onClick={() => {
+        {...sidebarConnection(label + " · " + owner.name, () => {
           if (!current) return saved.onConnect(owner, key);
           requestedFavorite.current = key;
           void load();
-        }}>
+        })}>
         <TreeIcon kind="ssh" />
         <span className="session-name">{label}</span>
       </button>

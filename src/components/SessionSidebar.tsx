@@ -1,4 +1,5 @@
 import { TreeIcon } from "./TreeIcon";
+import { sidebarConnection } from "../sidebarConnection";
 import { createPortal } from "react-dom";
 import { useJumpDirectory, type JumpControls } from "./JumpDirectory";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -107,10 +108,30 @@ export function SessionSidebar({
   const gatewayRow = useRef<HTMLDivElement>(null);
   const isGateway = (item:SessionConfig) => item.protocol === "jumpserver" && gateway?.config.id === item.id;
   const dragged = useRef(false);
-  const toggleGateway = (item: SessionConfig) => {
-    if (!isGateway(item)) onConnect(item);
-    else if (keyword.trim()) setSearchFolded(value => !value);
+  const connectSession = (item: SessionConfig) => {
+    if (isGateway(item)) {
+      setFolded(false);
+      setSearchFolded(false);
+    }
+    onConnect(item);
+  };
+  const toggleGateway = () => {
+    if (keyword.trim()) setSearchFolded(value => !value);
     else setFolded(value => !value);
+  };
+  const gatewayFolderProps = {
+    title: `${gateway?.config.host} · 点击${gatewayExpanded ? "收起" : "展开"}资产`,
+    tabIndex: 0,
+    "aria-expanded": gatewayExpanded,
+    onClick: (e: React.MouseEvent<HTMLDivElement>) => {
+      // A double-click also fires two clicks. Toggle only on the first.
+      if (e.detail <= 1 && !dragged.current) toggleGateway();
+    },
+    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget || e.repeat || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      toggleGateway();
+    },
   };
   useLayoutEffect(() => {
     if (!gateway) return;
@@ -170,8 +191,10 @@ export function SessionSidebar({
   const startDrag = (event: React.PointerEvent<HTMLDivElement>, sourceItem: SessionConfig | string) => {
     if (moving || event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
     const session = typeof sourceItem === "string" ? null : sourceItem;
-    // Keep pointer capture on the asset button so a normal click still connects.
-    const item = (event.target as HTMLElement).closest<HTMLElement>(".jump-row") ?? event.currentTarget;
+    // Capture on the clickable row. Capturing on the favorites wrapper redirects
+    // dblclick to that wrapper, bypassing the session's connection handler.
+    const item = (event.target as Element).closest<HTMLElement>(".session-item");
+    if (!item) return;
     const tree = item.closest<HTMLElement>(".sidebar-tree")!;
     const { pointerId, clientX: startX, clientY: startY } = event;
     const source = session?.group.trim() || DEFAULT_GROUP;
@@ -369,7 +392,7 @@ export function SessionSidebar({
             <div className="group-header" onClick={() => toggleGroup(FAVORITES)}
               aria-label="收藏">
               {favoritesClosed ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}
-              <Star size={16} strokeWidth={1.5} color="var(--warning)" fill="currentColor"/>
+              <Star className="tree-icon tree-icon-folder" size={16} strokeWidth={1.5}/>
               <span>收藏</span><span className="group-count">{favoriteCount}</span>
             </div>
             {!favoritesClosed && Array.from(favoriteKeys, key => {
@@ -381,11 +404,11 @@ export function SessionSidebar({
                 data-insert={drop?.anchorId === key ? (drop.after ? "after" : "before") : undefined}
                 onPointerDownCapture={() => { dragged.current = false; }}
                 onPointerDown={event => startDrag(event, key)}
-                onClickCapture={event => {
-                  if (dragged.current && event.detail) event.stopPropagation();
+                onDoubleClickCapture={event => {
+                  if (dragged.current) event.stopPropagation();
                 }}>
-                {item ? <div className="session-item favorite-row" title={item.host}
-                  onDoubleClick={() => onConnect(item)}
+                {item ? <div className="session-item favorite-row"
+                  {...sidebarConnection(item.host, () => connectSession(item))}
                   onContextMenu={e => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -439,25 +462,25 @@ export function SessionSidebar({
                         dragged.current = false;
                         if (item.id) startDrag(event, item);
                       }}
-                      onClick={item.protocol === "jumpserver" ? () => {
-                        if (!dragged.current) toggleGateway(item);
-                      } : undefined}
-                      onDoubleClick={item.protocol === "jumpserver" ? undefined : () => onConnect(item)}
+                      {...(isGateway(item) ? gatewayFolderProps : sidebarConnection(
+                        item.protocol === "jumpserver" ? item.host : `${item.username}@${item.host}:${item.port}`,
+                        () => connectSession(item),
+                      ))}
+                      onDoubleClickCapture={e => { if (dragged.current) e.stopPropagation(); }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         if (!item.id) {onEdit(item);return;}
                         setMenu({ kind: "session", x: e.clientX, y: e.clientY, session: item });
                       }}
-                      title={item.protocol === "jumpserver" ? item.host : `${item.username}@${item.host}:${item.port}`}
                     >
-                      {item.protocol === "jumpserver" && (
+                      {isGateway(item) && (
                         <button className="icon-btn gateway-toggle"
-                          aria-expanded={isGateway(item) && gatewayExpanded}
-                          aria-label={isGateway(item) ? "展开或收起资产" : "连接堡垒机"}
+                          aria-expanded={gatewayExpanded}
+                          aria-label="展开或收起资产" title="展开或收起资产"
                           onPointerDown={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}
-                          onClick={e => { e.stopPropagation(); toggleGateway(item); }}>
-                          {isGateway(item) && gatewayExpanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
+                          onClick={e => { e.stopPropagation(); if (e.detail <= 1) toggleGateway(); }}>
+                          {gatewayExpanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
                         </button>
                       )}
                       <SessionLabel item={item} count={isGateway(item) ? directory.count : undefined} />

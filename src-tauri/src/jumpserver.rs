@@ -221,9 +221,15 @@ pub async fn jumpserver(
                             }
                         }
                     });
-                let builder = if let Some(script) = connector_script {
+                let builder = if !home {
+                    let builder = if let Some(script) = connector_script {
+                        builder.initialization_script(script)
+                    } else {
+                        let observer = include_str!("jump_web_status.js");
+                        let site = serde_json::json!(target.origin().ascii_serialization());
+                        builder.initialization_script_for_all_frames(format!("{observer}({site});"))
+                    };
                     builder
-                        .initialization_script(script)
                         .on_document_title_changed(|view, title| {
                             if let Some(state) = title.strip_prefix("shellx-connector-") {
                                 if matches!(

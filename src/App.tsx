@@ -233,6 +233,16 @@ export default function App() {
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
   const [showOnStartup, setShowOnStartup] = useState(false);
   const [jumpSessions, setJumpSessions] = useState<JumpSession[]>([]);
+  const [jumpStatuses, setJumpStatuses] = useState(new Map<JumpSession, ConnStatus>());
+  const updateJumpStatus = useCallback((session: JumpSession, status?: ConnStatus) => {
+    setJumpStatuses(prev => {
+      if (prev.get(session) === status) return prev;
+      const next = new Map(prev);
+      if (status) next.set(session, status);
+      else next.delete(session);
+      return next;
+    });
+  }, []);
   const [gateway, setGateway] = useState<Gateway | null>(null);
   const jumpOpen = !!gateway;
   const gateways = sessions.filter(s => s.protocol === "jumpserver");
@@ -1251,6 +1261,7 @@ export default function App() {
                 onContextMenu={openTabMenu(JUMP_ID + s.id)}
                 onClick={() => setActiveTabId(JUMP_ID + s.id)}
                 onAuxClick={e => { if (e.button === 1) closeAsset(s.id); }}>
+                <span className={`status-dot ${jumpStatuses.get(s) ?? "connecting"}`} />
                 <Globe size={13} /><span className="host-tab-title" title={s.protocol.toUpperCase() + " · " + s.address}>{s.name || s.address}</span>
                 <button className="icon-btn" title="关闭资产" onClick={e => {e.stopPropagation(); closeAsset(s.id);}}><X size={12}/></button>
               </div>
@@ -1548,7 +1559,7 @@ export default function App() {
         {gateway && <JumpHome key={gateway.profile} gateway={gateway} hasAssets={!!jumpSessions.length}
           active={showGatewayLogin} hidden={jumpHidden}
           change={update=>setGateway(prev => prev?.profile === gateway.profile ? {...prev, ...update} : prev)} />}
-        {gateway && jumpSessions.map(s => <JumpServerPane gateway={gateway} key={s.id} session={s} active={s === jumpAsset} hidden={jumpHidden} />)}
+        {gateway && jumpSessions.map(s => <JumpServerPane gateway={gateway} key={s.id} session={s} active={s === jumpAsset} hidden={jumpHidden} onStatusChange={updateJumpStatus} />)}
         <SessionManagerPane
           onImport={async (items) => {
             setSessions(await api.importSessions(items));
@@ -1586,7 +1597,7 @@ export default function App() {
           <div className="empty-state">
             <h2>ShellX · SSH &amp; SFTP 工作台</h2>
             <p>
-              在左侧双击已有会话即可连接；连接后在顶部标签内一键切换 <strong>Shell 终端</strong> 与{" "}
+              在左侧单击选中会话或资产，双击或按 Enter 连接。连接后在顶部标签内一键切换 <strong>Shell 终端</strong> 与{" "}
               <strong>SFTP 双栏文件传输</strong>（快捷键 <code>Alt+1</code> / <code>Alt+2</code>）。
             </p>
             <div style={{ display: "flex", gap: 10 }}>

@@ -53,6 +53,27 @@ test("JumpServer reads all pages and only returns account metadata", async () =>
   assert.equal(window.detail.accounts[0].secret,undefined);
 });
 
+test("Web login reports only the current remote socket to the asset tab", () => {
+  const top = {document:{}};
+  const window = {WebSocket: class {
+    events = {};
+    constructor(url) { this.url = url; }
+    addEventListener(name, fn) { this.events[name] = fn; }
+  }};
+  const location = new URL(origin + "/luna/session/asset");
+  load("web_status", {window, top, location, URL})(origin);
+  new window.WebSocket("wss://jump.example:8443/other");
+  assert.equal(top.document.title, undefined);
+  const first = new window.WebSocket("wss://jump.example:8443/koko/ws/terminal/");
+  assert.equal(top.document.title, "shellx-connector-opening");
+  const next = new window.WebSocket("wss://jump.example:8443/koko/lion/ws/connect/");
+  next.events.open();
+  first.events.close();
+  assert.equal(top.document.title, "shellx-connector-connected");
+  next.events.close();
+  assert.equal(top.document.title, "shellx-connector-disconnected");
+});
+
 test("Only the matching JumpServer websocket receives a one-time connector ticket", () => {
   for (const protocol of ["rdp", "ssh"]) {
     const rdp = protocol === "rdp";

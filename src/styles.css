@@ -393,6 +393,12 @@ select:focus {
   background: #262626;
 }
 
+.sidebar-tree .session-item:focus {
+  background: var(--bg-active);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .session-meta {
   display: flex;
   align-items: baseline;
