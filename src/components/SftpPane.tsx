@@ -579,7 +579,7 @@ export function SftpPane({
         }
         if (status === "disconnected") {
           if (!silent) {
-            setLocalError(error ? `连接已断开：${error}` : "连接已断开，请点击右上角「重连」");
+            setLocalError(error ? `连接已断开：${error}` : "连接已断开，请右键标签页选择「重连」");
           }
           return;
         }
@@ -625,7 +625,7 @@ export function SftpPane({
         }
         if (status === "disconnected") {
           if (!silent) {
-            setRemoteError(error ? `连接已断开：${error}` : "连接已断开，请点击右上角「重连」");
+            setRemoteError(error ? `连接已断开：${error}` : "连接已断开，请右键标签页选择「重连」");
           }
           return;
         }

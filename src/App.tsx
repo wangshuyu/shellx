@@ -835,7 +835,7 @@ export default function App() {
   const openTabMenu = (tabId: string) => (event: ReactMouseEvent) => {
     event.preventDefault();
     setTabMenu({tabId, x: Math.min(event.clientX, window.innerWidth - 180),
-      y: Math.min(event.clientY, window.innerHeight - 170)});
+      y: Math.min(event.clientY, window.innerHeight - 200)});
   };
   const menuIndex = tabMenu ? tabOrder.indexOf(tabMenu.tabId) : -1;
   const rightTabs = menuIndex < 0 ? [] : tabOrder.slice(menuIndex + 1);
@@ -1365,12 +1365,20 @@ export default function App() {
                 <ListX size={13} />关闭其它标签
               </button>
               {menuTab && !menuTab.preparing && (
-                <button className="ctx-item" onClick={() => {
-                  setTabMenu(null);
-                  openSessionTab({ ...menuTab.session, defaultMode: menuTab.mode }, true);
-                }}>
-                  <Copy size={13} />复制标签
-                </button>
+                <>
+                  <button className="ctx-item" onClick={() => {
+                    setTabMenu(null);
+                    reconnectTab(menuTab.tabId);
+                  }}>
+                    <RotateCw size={13} />重连
+                  </button>
+                  <button className="ctx-item" onClick={() => {
+                    setTabMenu(null);
+                    openSessionTab({ ...menuTab.session, defaultMode: menuTab.mode }, true);
+                  }}>
+                    <Copy size={13} />复制标签
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -1412,14 +1420,6 @@ export default function App() {
               <span className="mode-host">
                 {activeTab.session.username}@{activeTab.session.host}:{activeTab.session.port}
               </span>
-              <button
-                className="btn btn-sm"
-                onClick={() => reconnectTab(activeTab.tabId)}
-                title="重新连接当前会话"
-              >
-                <RotateCw size={12} />
-                重连
-              </button>
             </div>
           </div>
         )}
