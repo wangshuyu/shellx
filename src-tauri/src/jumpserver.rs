@@ -139,7 +139,11 @@ pub async fn jumpserver(
                 } else {
                     directory
                 };
-                let attach = api.is_some() || cert.is_some();
+                let clipboard_origin = session
+                    .as_ref()
+                    .filter(|s| cfg!(windows) && s.protocol == "rdp")
+                    .map(|_| gateway.origin.clone());
+                let attach = api.is_some() || cert.is_some() || clipboard_origin.is_some();
                 let start = if attach {
                     tauri::Url::parse("about:blank").unwrap()
                 } else {
@@ -264,7 +268,8 @@ pub async fn jumpserver(
                         child
                             .with_webview(move |platform| {
                                 let _ = tx.send(
-                                    attach_api(platform, cert, target).map_err(|e| e.to_string()),
+                                    attach_api(platform, cert, target, clipboard_origin)
+                                        .map_err(|e| e.to_string()),
                                 );
                             })
                             .map_err(|e| e.to_string())?;
@@ -358,19 +363,69 @@ pub async fn jump_assets(
 }
 
 // Install the handlers before navigating. Never put the API token in a URL or page script.
+#[cfg(any(windows, test))]
+fn matches_clipboard_origin(origin: &str, uri: &str) -> bool {
+    tauri::Url::parse(uri)
+        .is_ok_and(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
+}
+
+#[test]
+fn clipboard_only_for_gateway_origin() {
+    let origin = "https://gateway.example:8443";
+    assert!(matches_clipboard_origin(
+        origin,
+        "https://gateway.example:8443/luna/"
+    ));
+    for uri in [
+        "https://gateway.example/",
+        "http://gateway.example:8443/",
+        "https://gateway.example.evil.test:8443/",
+        "https://gateway.example:8443@evil.test/",
+        "about:blank",
+    ] {
+        assert!(!matches_clipboard_origin(origin, uri));
+    }
+}
+
 #[cfg(windows)]
 fn attach_api(
     platform: tauri::webview::PlatformWebview,
     cert: Option<Vec<u8>>,
     target: tauri::Url,
+    clipboard_origin: Option<String>,
 ) -> windows_core::Result<()> {
     use webview2_com::{
-        take_pwstr, Microsoft::Web::WebView2::Win32::*, ServerCertificateErrorDetectedEventHandler,
+        take_pwstr, Microsoft::Web::WebView2::Win32::*, PermissionRequestedEventHandler,
+        ServerCertificateErrorDetectedEventHandler,
     };
     use windows_core::{Interface, HSTRING, PWSTR};
     unsafe {
         let core = platform.controller().CoreWebView2()?;
         let mut registration = 0;
+        if let Some(origin) = clipboard_origin {
+            core.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(move |_, event| {
+                    let Some(event) = event else { return Ok(()) };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    event.PermissionKind(&mut kind)?;
+                    if kind != COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+                        return Ok(());
+                    }
+                    let mut uri = PWSTR::null();
+                    event.Uri(&mut uri)?;
+                    if matches_clipboard_origin(&origin, &take_pwstr(uri)) {
+                        // Keep this grant local to the RDP view, even with a shared profile.
+                        if let Ok(args) = event.cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+                        {
+                            args.SetSavesInProfile(false)?;
+                            event.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut registration,
+            )?;
+        }
         if let Some(der) = cert {
             let origin = target.origin().ascii_serialization();
             let controller: ICoreWebView2_14 = core.cast()?;

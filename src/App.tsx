@@ -3,6 +3,8 @@ import type { Gateway, JumpSession } from "./components/JumpDirectory";
 import { JumpServerPane } from "./components/JumpServerPane";
 import { compareGroups, DEFAULT_GROUP, toggleFavorite, type SessionDrop } from "./sessionFolders";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Menu } from "@tauri-apps/api/menu";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -201,7 +203,6 @@ export default function App() {
   const [backupChanges, setBackupChanges] = useState<{ changedAt?: number } | null>();
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
-  const menuTab = tabMenu && tabs.find((tab) => tab.tabId === tabMenu.tabId);
   useEffect(() => {
     if (!tabMenu) return;
     const dismiss = () => setTabMenu(null);
@@ -472,7 +473,7 @@ export default function App() {
   const showGatewayLogin = activeTabId === JUMP_ID || (preparingActive && !gateway?.apiId && !gateway?.web);
   const isJumpActive = jumpOpen && (showGatewayLogin || !!jumpAsset);
   const [directPrompt, setDirectPrompt] = useState(false);
-  const jumpHidden = directPrompt || modalOpen || resizingSidebar || !!tabMenu || locked !== false;
+  const jumpHidden = directPrompt || modalOpen || resizingSidebar || locked !== false;
   const showJumpDirectory = useCallback(() => {
     setSidebarOpen(true);
     setActiveTabId(current => {
@@ -832,30 +833,68 @@ export default function App() {
     ...(managerTabOpen ? [MANAGER_TAB_ID] : []),
     ...(settingsTabOpen ? [SETTINGS_TAB_ID] : []),
   ];
-  const openTabMenu = (tabId: string) => (event: ReactMouseEvent) => {
+  const openTabMenu = (tabId: string) => async (event: ReactMouseEvent) => {
     event.preventDefault();
-    setTabMenu({tabId, x: Math.min(event.clientX, window.innerWidth - 180),
-      y: Math.min(event.clientY, window.innerHeight - 200)});
+    const { clientX: x, clientY: y } = event;
+    // A native child WebView covers HTML overlays. Keep it visible under a native menu.
+    if (isJumpActive) {
+      try {
+        const items = tabMenuItems(tabId).map(({ text, enabled, action }) => ({ text, enabled, action }));
+        const menu = await Menu.new({ items });
+        try {
+          await menu.popup(new LogicalPosition(x, y));
+        } finally {
+          await menu.close();
+        }
+      } catch (error) {
+        await message(String(error), { title: "无法打开标签菜单", kind: "error" });
+      }
+      return;
+    }
+    setTabMenu({ tabId, x: Math.min(x, window.innerWidth - 180),
+      y: Math.min(y, window.innerHeight - 200) });
   };
-  const menuIndex = tabMenu ? tabOrder.indexOf(tabMenu.tabId) : -1;
-  const rightTabs = menuIndex < 0 ? [] : tabOrder.slice(menuIndex + 1);
-  const otherTabs = tabOrder.filter(id => id !== tabMenu?.tabId);
-  const closeSelectedTabs = (ids: string[]) => {
-    if (!tabMenu || menuIndex < 0) return;
+  const closeSelectedTabs = (keepId: string, ids: string[]) => {
     const closing = new Set(ids);
     const remainingAssets = jumpSessions.filter(s => !closing.has(JUMP_ID + s.id));
     const remainingTabs = tabs.filter(t => !closing.has(t.tabId));
     for (const tab of tabs) if (closing.has(tab.tabId)) releaseTab(tab);
-    setTabs(remainingTabs);
-    setJumpSessions(remainingAssets);
+    setTabs(prev => prev.filter(t => !closing.has(t.tabId)));
+    setJumpSessions(prev => prev.filter(s => !closing.has(JUMP_ID + s.id)));
     if (closing.has(MANAGER_TAB_ID)) setManagerTabOpen(false);
     if (closing.has(SETTINGS_TAB_ID)) setSettingsTabOpen(false);
     // A retained web session still needs its gateway.
     if (closing.has(JUMP_ID) && !remainingAssets.length && !remainingTabs.some(t => t.preparing)) {
       setGateway(null);
     }
-    setActiveTabId(tabMenu.tabId);
-    setTabMenu(null);
+    setActiveTabId(keepId);
+  };
+
+  const tabMenuItems = (id: string) => {
+    const tab = tabs.find(t => t.tabId === id);
+    const right = tabOrder.slice(tabOrder.indexOf(id) + 1);
+    const others = tabOrder.filter(other => other !== id);
+    const items = [
+      { text: "关闭", icon: X, enabled: id !== JUMP_ID || !jumpSessions.length, action: () => {
+        if (tab) closeTab(id);
+        else if (id === SETTINGS_TAB_ID) closeSettingsTab();
+        else if (id === MANAGER_TAB_ID) closeManagerTab();
+        else if (id === JUMP_ID) closeJump();
+        else closeAsset(id.slice(JUMP_ID.length));
+      } },
+      { text: "关闭右侧全部", icon: ArrowRightToLine, enabled: !!right.length,
+        action: () => closeSelectedTabs(id, right) },
+      { text: "关闭其它标签", icon: ListX, enabled: !!others.length,
+        action: () => closeSelectedTabs(id, others) },
+    ];
+    if (tab && !tab.preparing) {
+      items.push(
+        { text: "重连", icon: RotateCw, enabled: true, action: () => reconnectTab(id) },
+        { text: "复制标签", icon: Copy, enabled: true,
+          action: () => { void openSessionTab({ ...tab.session, defaultMode: tab.mode }, true); } },
+      );
+    }
+    return items;
   };
 
   const updateTabStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
@@ -1339,47 +1378,21 @@ export default function App() {
             </button>
           </div>
 
-          {tabMenu && menuIndex >= 0 && (
+          {tabMenu && tabOrder.includes(tabMenu.tabId) && (
             <div
               className="ctx-menu"
               style={{ left: tabMenu.x, top: tabMenu.y }}
               onPointerDown={(event) => event.stopPropagation()}
               onContextMenu={(event) => event.preventDefault()}
             >
-              <button className="ctx-item" disabled={tabMenu.tabId === JUMP_ID && !!jumpSessions.length}
-                onClick={() => {
+              {tabMenuItems(tabMenu.tabId).map(({ text, icon: Icon, enabled, action }) => (
+                <button key={text} className="ctx-item" disabled={!enabled} onClick={() => {
                   setTabMenu(null);
-                  const id = tabMenu.tabId;
-                  if (menuTab) closeTab(id);
-                  else if (id === SETTINGS_TAB_ID) closeSettingsTab();
-                  else if (id === MANAGER_TAB_ID) closeManagerTab();
-                  else if (id === JUMP_ID) closeJump();
-                  else closeAsset(id.slice(JUMP_ID.length));
+                  action();
                 }}>
-                <X size={13} />关闭
-              </button>
-              <button className="ctx-item" disabled={!rightTabs.length} onClick={() => closeSelectedTabs(rightTabs)}>
-                <ArrowRightToLine size={13} />关闭右侧全部
-              </button>
-              <button className="ctx-item" disabled={!otherTabs.length} onClick={() => closeSelectedTabs(otherTabs)}>
-                <ListX size={13} />关闭其它标签
-              </button>
-              {menuTab && !menuTab.preparing && (
-                <>
-                  <button className="ctx-item" onClick={() => {
-                    setTabMenu(null);
-                    reconnectTab(menuTab.tabId);
-                  }}>
-                    <RotateCw size={13} />重连
-                  </button>
-                  <button className="ctx-item" onClick={() => {
-                    setTabMenu(null);
-                    openSessionTab({ ...menuTab.session, defaultMode: menuTab.mode }, true);
-                  }}>
-                    <Copy size={13} />复制标签
-                  </button>
-                </>
-              )}
+                  <Icon size={13} />{text}
+                </button>
+              ))}
             </div>
           )}
 
