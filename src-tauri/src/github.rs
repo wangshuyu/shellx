@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+mod backup;
 use crate::settings::{app_config_dir, load_settings};
 use crate::store::{
-    list_sessions, load_raw_sessions, save_raw_sessions, sessions_file_path, MasterKeyState,
-    SessionConfig,
+    active_key, decrypt_sessions, encrypt_sessions, load_master_meta, load_raw_sessions,
+    sessions_file_path, MasterKeyState, SessionConfig,
 };
+use backup::{strip_jump, Backup};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -76,6 +78,7 @@ struct StoredGitHubAuth {
     avatar_url: String,
     gist_id: Option<String>,
     last_backup_at: Option<u64>,
+    backup_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -259,9 +262,7 @@ fn save_auth(auth: &StoredGitHubAuth) -> Result<(), String> {
     let path = auth_file_path()?;
     let text =
         serde_json::to_string_pretty(auth).map_err(|e| format!("序列化 GitHub 凭据失败: {e}"))?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text)
-        .and_then(|_| fs::rename(&temp, &path))
+    crate::restore::replace(&path, text.as_bytes())
         .map_err(|e| format!("保存 GitHub 凭据失败: {e}"))
 }
 
@@ -481,6 +482,7 @@ async fn fetch_and_save_user(tokens: OAuthTokens) -> Result<GitHubStatus, String
         name,
         avatar_url,
         gist_id: prev.as_ref().and_then(|a| a.gist_id.clone()),
+        backup_fingerprint: prev.as_ref().and_then(|a| a.backup_fingerprint.clone()),
         last_backup_at: prev.and_then(|a| a.last_backup_at),
     };
     if auth.gist_id.is_none() {
@@ -674,31 +676,44 @@ pub async fn github_logout() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn github_backup_sessions(
+    state: State<'_, MasterKeyState>,
     commands: Option<Vec<QuickCommand>>,
     custom_groups: Vec<String>,
 ) -> Result<GitHubBackupResult, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or_else(|| AUTH_REQUIRED.to_string())?;
-    let mut sessions = load_raw_sessions()?;
-    for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
-        session.password = None;
-    }
-    let session_count = sessions.len();
     let now = now_unix_sec();
-
-    let settings = load_settings();
-    let favorite_count = settings.favorites.len();
-    let payload = BackupPayload {
-        favorites: Some(settings.favorites),
-        favorite_asset_names: settings.favorite_asset_names,
-        commands,
-        version: 1,
-        updated_at: now,
-        custom_groups,
-        sessions,
+    let (content, session_count, favorite_count, fingerprint) = {
+        let _write = crate::restore::lock()?;
+        let key = active_key(&state)?;
+        let required = "请先设置并解锁主控密码，禁止上传明文备份";
+        let master = load_master_meta()?.ok_or(required)?;
+        let secret = key.ok_or(required)?;
+        let mut raw = load_raw_sessions()?;
+        strip_jump(&mut raw);
+        let sessions = decrypt_sessions(raw.clone(), key)?;
+        let settings = crate::restore::settings(&app_config_dir()?)?;
+        let backup = Backup::protected(
+            BackupPayload {
+                favorites: Some(settings.favorites.clone()),
+                favorite_asset_names: settings.favorite_asset_names.clone(),
+                commands,
+                version: 1,
+                updated_at: now,
+                custom_groups: custom_groups.clone(),
+                sessions,
+            },
+            secret,
+            master,
+        )?;
+        let fingerprint = backup.fingerprint(&raw, &custom_groups, &settings)?;
+        (
+            backup.encode()?,
+            raw.len(),
+            settings.favorites.len(),
+            fingerprint,
+        )
     };
-    let content =
-        serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
     let gist_body = serde_json::json!({
         "description": BACKUP_DESCRIPTION,
@@ -742,6 +757,7 @@ pub async fn github_backup_sessions(
         auth.gist_id = Some(new_id.to_string());
     }
     auth.last_backup_at = Some(now);
+    auth.backup_fingerprint = fingerprint;
     save_auth(&auth)?;
     crate::logger::log_info(
         "GITHUB",
@@ -755,9 +771,7 @@ pub async fn github_backup_sessions(
     })
 }
 
-async fn read_backup(
-    auth: &mut StoredGitHubAuth,
-) -> Result<Option<(String, BackupPayload)>, String> {
+async fn read_backup(auth: &mut StoredGitHubAuth) -> Result<Option<(String, Backup)>, String> {
     // Another device may have replaced a deleted Gist. Rediscover it once on a cached 404.
     let mut target = auth.gist_id.clone();
     let (gist_id, status, json) = loop {
@@ -792,8 +806,7 @@ async fn read_backup(
         .and_then(|c| c.as_str())
         .ok_or_else(|| "云端 Gist 中缺少 shellx-backup.json".to_string())?;
 
-    let payload: BackupPayload =
-        serde_json::from_str(content).map_err(|e| format!("解析云端备份数据失败: {e}"))?;
+    let payload = Backup::parse(content)?;
     Ok(Some((gist_id, payload)))
 }
 
@@ -805,6 +818,7 @@ pub struct GitHubBackupCheck {
     local_at: Option<u64>,
     local_empty: bool,
     identical: bool,
+    legacy_plain: bool,
 }
 
 #[tauri::command]
@@ -812,12 +826,12 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
     let remote = read_backup(&mut auth).await?;
+    let _write = crate::restore::lock()?;
     let mut sessions = load_raw_sessions()?;
-    for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
-        session.password = None;
-    }
+    strip_jump(&mut sessions);
     let settings = load_settings();
-    let local_empty = sessions.is_empty() && settings.custom_groups.is_empty() && settings.favorites.is_empty();
+    let local_empty =
+        sessions.is_empty() && settings.custom_groups.is_empty() && settings.favorites.is_empty();
     // A restore writes sessions.json today, but its version is the original backup time.
     let local_at = if !settings.backup_dirty && (auth.last_backup_at.is_some() || local_empty) {
         auth.last_backup_at
@@ -831,13 +845,22 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
             .max(Some(settings.groups_updated_at))
             .filter(|t| *t > 0)
     };
-    let identical = remote.as_ref().is_some_and(|(_, backup)| {
-        backup.sessions == sessions && backup.custom_groups == settings.custom_groups
-            && backup.favorites.as_deref().unwrap_or_default() == settings.favorites
-            && backup.favorite_asset_names == settings.favorite_asset_names
-    });
+    let identical = match &remote {
+        Some((_, Backup::Legacy(backup))) => {
+            backup.sessions == sessions
+                && backup.custom_groups == settings.custom_groups
+                && backup.favorites.as_deref().unwrap_or_default() == settings.favorites
+                && backup.favorite_asset_names == settings.favorite_asset_names
+        }
+        Some((_, backup)) => {
+            backup.fingerprint(&sessions, &settings.custom_groups, &settings)?
+                == auth.backup_fingerprint
+        }
+        None => false,
+    };
     Ok(GitHubBackupCheck {
-        cloud_at: remote.as_ref().map(|(_, backup)| backup.updated_at),
+        legacy_plain: remote.as_ref().is_some_and(|(_, b)| b.legacy_plain()),
+        cloud_at: remote.as_ref().map(|(_, backup)| backup.time()),
         gist_id: remote.map(|(id, _)| id),
         local_at,
         local_empty,
@@ -847,23 +870,61 @@ pub async fn github_check_backup() -> Result<GitHubBackupCheck, String> {
 
 #[tauri::command]
 pub async fn github_restore_sessions(
+    backup_password: Option<String>,
+    revision: Option<String>,
     state: State<'_, MasterKeyState>,
 ) -> Result<GitHubRestoreResult, String> {
     let _guard = AUTH_LOCK.lock().await;
     let mut auth = load_auth().ok_or(AUTH_REQUIRED)?;
-    let (gist_id, mut payload) = read_backup(&mut auth)
+    let (gist_id, backup) = read_backup(&mut auth)
         .await?
         .ok_or("未在 GitHub 找到 ShellX 云备份记录")?;
 
-    let local = load_raw_sessions()?;
-    for session in payload.sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
-        session.password = local.iter().find(|s| s.protocol == "jumpserver" && s.id == session.id
-            && s.host == session.host && s.username == session.username && s.port == session.port)
+    let _write = crate::restore::lock()?;
+    let key = active_key(&state)?;
+    let dir = app_config_dir()?;
+    // A password prompt crosses two Gist reads. Never restore a different revision on retry.
+    if backup_password.is_some() && revision != Some(backup.revision()?) {
+        return Err("云备份已变化，请重新确认恢复".into());
+    }
+    let mut payload = match backup.open(key, backup_password.as_deref()) {
+        Err(e) if e == "BACKUP_PASSWORD_REQUIRED" => {
+            return Err(format!("{e}:{}", backup.revision()?))
+        }
+        result => result?,
+    };
+    let local = decrypt_sessions(load_raw_sessions()?, key)?;
+    let enrollment = match backup_password.as_deref() {
+        Some(password) if key.is_none() || backup.is_shared() => backup.enrollment(password)?,
+        _ => None,
+    };
+    let key = enrollment.as_ref().map(|(_, k)| *k).or(key);
+    let previous = enrollment
+        .as_ref()
+        .map(|(m, k)| Ok::<_, String>((m.encode()?, encrypt_sessions(local.clone(), Some(*k))?)))
+        .transpose()?;
+    for session in payload
+        .sessions
+        .iter_mut()
+        .filter(|s| s.protocol == "jumpserver")
+    {
+        session.password = local
+            .iter()
+            .find(|s| {
+                s.protocol == "jumpserver"
+                    && s.id == session.id
+                    && s.host == session.host
+                    && s.username == session.username
+                    && s.port == session.port
+            })
             .and_then(|s| s.password.clone());
     }
-    save_raw_sessions(&payload.sessions)?;
-    let decrypted = list_sessions(state)?;
-    let mut settings = load_settings();
+    let decrypted = payload.sessions;
+    let stored = encrypt_sessions(decrypted.clone(), key)?;
+    if decrypt_sessions(stored.clone(), key)? != decrypted {
+        return Err("本机会话校验失败，已停止恢复".into());
+    }
+    let mut settings = crate::restore::settings(&dir)?;
     let kept_local_favorites = payload.favorites.is_none() && !settings.favorites.is_empty();
     if let Some(favorites) = payload.favorites {
         settings.favorites = favorites;
@@ -871,11 +932,29 @@ pub async fn github_restore_sessions(
     }
     settings.custom_groups = payload.custom_groups;
     settings.backup_dirty = kept_local_favorites;
-    settings.groups_updated_at = if kept_local_favorites { now_unix_sec() } else { payload.updated_at };
-    crate::settings::save_settings_to_disk(&settings)?;
+    settings.groups_updated_at = if kept_local_favorites {
+        now_unix_sec()
+    } else {
+        payload.updated_at
+    };
+    let mut comparable = stored.clone();
+    strip_jump(&mut comparable);
+    auth.backup_fingerprint =
+        backup.fingerprint(&comparable, &settings.custom_groups, &settings)?;
     auth.gist_id = Some(gist_id);
     auth.last_backup_at = Some(payload.updated_at);
-    save_auth(&auth)?;
+    crate::restore::commit(
+        &dir,
+        &stored,
+        &settings,
+        previous
+            .as_ref()
+            .map(|(meta, prev)| (meta.as_str(), prev.as_slice())),
+        || save_auth(&auth),
+    )?;
+    if enrollment.is_some() {
+        state.set(key)?;
+    }
 
     crate::logger::log_info(
         "GITHUB",
@@ -1011,6 +1090,7 @@ mod tests {
             save_auth(&auth).unwrap();
             let (id, backup) = read_backup(&mut auth).await.unwrap().unwrap();
             assert_eq!(id, "abc");
+            let backup = backup.open(None, None).unwrap();
             assert_eq!(backup.updated_at, 74);
             assert_eq!(backup.custom_groups, ["dev"]);
             assert!(read_backup(&mut auth).await.unwrap().is_none());
@@ -1022,15 +1102,211 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn shared_backup_enrolls_once_and_requires_unlock() {
+        use crate::store::{self, MasterKeyMeta};
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Manager,
+        };
+        let app = mock_builder()
+            .manage(MasterKeyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let key = [77; 32];
+        let meta = MasterKeyMeta::new("eight888", &key).unwrap();
+        let backup=Backup::protected(serde_json::from_value(json!({
+            "version":1,"updatedAt":83,"sessions":[{"id":"one","group":"test","name":"example",
+            "host":"example.test","port":22,"authType":"password","username":"test","password":"remote-credential"}]
+        })).unwrap(),key,meta).unwrap();
+        let encoded = backup.encode().unwrap();
+        assert!(!encoded.contains("remote-credential") && !encoded.contains("eight888"));
+        let response = json!({"files":{BACKUP_FILE_NAME:{"content":encoded}}});
+        let mock = Mock {
+            path: dir.join("github_auth.json"),
+            responses: RefCell::new(vec![(200, response); 4].into()),
+        };
+        crate::settings::TEST_CONFIG
+            .scope(
+                dir.clone(),
+                MOCK.scope(mock, async {
+                    let mut auth = legacy();
+                    auth.tokens = Some(pair(now_unix_sec()));
+                    save_auth(&auth).unwrap();
+                    assert!(github_backup_sessions(app.state(), None, vec![])
+                        .await
+                        .unwrap_err()
+                        .contains("主控密码"));
+                    let prompt = github_restore_sessions(None, None, app.state())
+                        .await
+                        .unwrap_err();
+                    let revision = prompt.strip_prefix("BACKUP_PASSWORD_REQUIRED:").unwrap();
+                    let first = github_restore_sessions(
+                        Some("eight888".into()),
+                        Some(revision.into()),
+                        app.state(),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(
+                        store::master_password_status(app.state())
+                            .unwrap()
+                            .backup_ready
+                    );
+                    assert_eq!(
+                        first.sessions,
+                        github_restore_sessions(None, None, app.state())
+                            .await
+                            .unwrap()
+                            .sessions
+                    );
+                    app.state::<MasterKeyState>().set(None).unwrap();
+                    assert!(store::list_sessions(app.state()).is_err());
+                    assert!(github_backup_sessions(app.state(), None, vec![])
+                        .await
+                        .is_err());
+                    store::unlock_master_password(app.state(), "eight888".into())
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        first.sessions,
+                        github_restore_sessions(None, None, app.state())
+                            .await
+                            .unwrap()
+                            .sessions
+                    );
+                    let recovery = store::create_recovery_key(app.state(), "eight888".into())
+                        .await
+                        .unwrap();
+                    app.state::<MasterKeyState>().set(None).unwrap();
+                    store::recover_master_password(
+                        app.state(),
+                        recovery.clone(),
+                        "changed8".into(),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(store::recover_master_password(
+                        app.state(),
+                        recovery,
+                        "new-pass".into()
+                    )
+                    .await
+                    .is_err());
+                    assert_eq!(first.sessions, store::list_sessions(app.state()).unwrap());
+                }),
+            )
+            .await;
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_command_never_installs_unverified_data() {
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Manager,
+        };
+        let app = mock_builder()
+            .manage(MasterKeyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let backup = Backup::create(
+            serde_json::from_value(json!({
+                "version":1, "updatedAt":74, "customGroups":["dev"], "favorites":["session:one"],
+                "sessions":[{"id":"one","group":"dev","name":"demo","host":"example.test","port":22,
+                    "authType":"password","username":"test","password":"test-credential"}]
+            }))
+            .unwrap(),
+            Some(crate::store::derive_key("source-password", &[1; 16])),
+            Some("AQEBAQEBAQEBAQEBAQEBAQ==".to_string()),
+        )
+        .unwrap();
+        let response = json!({"files":{BACKUP_FILE_NAME:{"content":backup.encode().unwrap()}}});
+        let mock = Mock {
+            path: dir.join("github_auth.json"),
+            responses: RefCell::new(vec![(200, response); 5].into()),
+        };
+        crate::settings::TEST_CONFIG
+            .scope(
+                dir.clone(),
+                MOCK.scope(mock, async {
+                    let mut auth = legacy();
+                    auth.tokens = Some(pair(now_unix_sec()));
+                    save_auth(&auth).unwrap();
+                    crate::store::set_master_password(app.state(), None, "local-password".into())
+                        .await
+                        .unwrap();
+                    let path = sessions_file_path().unwrap();
+                    let before = fs::read(&path).unwrap();
+                    let result = github_restore_sessions(None, None, app.state())
+                        .await
+                        .unwrap_err();
+                    let revision = result
+                        .strip_prefix("BACKUP_PASSWORD_REQUIRED:")
+                        .unwrap()
+                        .to_string();
+                    assert!(github_restore_sessions(
+                        Some("source-password".into()),
+                        Some("different".into()),
+                        app.state()
+                    )
+                    .await
+                    .is_err());
+                    assert!(github_restore_sessions(
+                        Some("wrong".into()),
+                        Some(revision.clone()),
+                        app.state()
+                    )
+                    .await
+                    .is_err());
+                    assert_eq!(fs::read(&path).unwrap(), before);
+                    assert!(!dir.join("settings.json").exists());
+                    assert!(!dir.join("restore-previous.json").exists());
+                    assert_eq!(load_auth().unwrap().last_backup_at, Some(42));
+                    let restored = github_restore_sessions(
+                        Some("source-password".into()),
+                        Some(revision),
+                        app.state(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        restored.sessions[0].password.as_deref(),
+                        Some("test-credential")
+                    );
+                    assert_eq!(
+                        restored.sessions,
+                        crate::store::list_sessions(app.state()).unwrap()
+                    );
+                    assert!(!fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("test-credential"));
+                    assert!(dir.join("restore-previous.json").exists());
+                    assert_eq!(load_settings().custom_groups, ["dev"]);
+                    assert_eq!(load_settings().favorites, ["session:one"]);
+                    assert!(github_check_backup().await.unwrap().identical);
+                }),
+            )
+            .await;
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn favorites_round_trip_and_legacy_backups_have_no_list() {
         let mut payload: BackupPayload = serde_json::from_value(json!({
             "version": 1, "updatedAt": 10, "sessions": []
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(payload.favorites.is_none());
         let key = r#"asset:["gateway","org","id"]"#;
         payload.favorites = Some(vec!["session:one".into(), key.into()]);
-        payload.favorite_asset_names.insert(key.into(), "server".into());
+        payload
+            .favorite_asset_names
+            .insert(key.into(), "server".into());
         let mut value = serde_json::to_value(&payload).unwrap();
         assert_eq!(value["favoriteAssetNames"][key], "server");
         let restored: BackupPayload = serde_json::from_value(value.clone()).unwrap();

@@ -1,28 +1,24 @@
-import { JumpHome } from "./components/JumpHome";
+import { TabBar } from "./tabs/TabBar";
+import { tabItems, planClose } from "./tabs/tabItems";
+import { useRecentTabs } from "./tabs/useRecentTabs";
+import { createSessionTab, JUMP_ID, SETTINGS_TAB_ID, MANAGER_TAB_ID } from "./tabs/model";
+import { useSessionTabs, releaseTab } from "./tabs/useSessionTabs";
+import { useTerminalSplits } from "./tabs/useTerminalSplits";
+import { SessionPanes } from "./tabs/SessionPanes";
+import { guardClose, transferring, whenTransfersFinish } from "./activeTransfers";
 import type { Gateway, JumpSession } from "./components/JumpDirectory";
-import { JumpServerPane } from "./components/JumpServerPane";
 import { compareGroups, DEFAULT_GROUP, toggleFavorite, type SessionDrop } from "./sessionFolders";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Menu } from "@tauri-apps/api/menu";
-import { LogicalPosition } from "@tauri-apps/api/dpi";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowRightToLine,
-  ListX,
-  Globe,
-  Columns2,
-  Copy,
-  FolderOpen,
   MonitorCog,
   Lock,
   Plus,
-  RotateCw,
   Settings,
   SquarePlus,
   Terminal as TerminalIcon,
-  X,
 } from "lucide-react";
 import { api } from "./api";
 import { BottomLogPanel } from "./components/BottomLogPanel";
@@ -30,24 +26,21 @@ import { GitHubAccountWidget } from "./components/GitHubAccountWidget";
 import { LayoutControls } from "./components/LayoutControls";
 import { confirmDeleteGroup, GroupManager, type GroupAction, type GroupManagerAction } from "./components/GroupManager";
 import { promptForm } from "./components/Prompt";
-import { SessionManagerPane } from "./components/SessionManagerPane";
 import { SessionModal } from "./components/SessionModal";
 import { SessionSidebar } from "./components/SessionSidebar";
-import { SettingsPane, type SettingsTab } from "./components/SettingsPane";
-import { SftpPane } from "./components/SftpPane";
-import { TerminalPane } from "./components/TerminalPane";
-import type { AppSettings, GitHubRestoreResult, ConnStatus, OpenTab, SessionConfig, TabMode, UpdateCheckResult } from "./types";
+import type { SettingsTab } from "./components/SettingsPane";
+import type { AppSettings, GitHubRestoreResult, ConnStatus, OpenTab, SessionConfig, UpdateCheckResult } from "./types";
+
+const SettingsPane = lazy(() => import("./components/SettingsPane").then(m => ({ default: m.SettingsPane })));
+const SessionManagerPane = lazy(() => import("./components/SessionManagerPane").then(m => ({ default: m.SessionManagerPane })));
+const JumpServerPane = memo(lazy(() => import("./components/JumpServerPane").then(m => ({ default: m.JumpServerPane }))));
+const JumpHome = lazy(() => import("./components/JumpHome").then(m => ({ default: m.JumpHome })));
 
 const DEFAULT_SIDEBAR_WIDTH = 256;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 520;
-const DEFAULT_SPLIT_RATIO = 50;
 const DEFAULT_BOTTOM_PANEL_HEIGHT = 200;
 const MIN_BOTTOM_PANEL_HEIGHT = 110;
-const SETTINGS_TAB_ID = "__shellx_settings__";
-const JUMP_ID = "__jumpserver__";
-const MANAGER_TAB_ID = "__shellx_manager__";
-
 const LEGACY_KEYS = [
   "shellx.showManagerOnStartup",
   "shellx.customGroups",
@@ -148,22 +141,6 @@ function buildLegacyMigrationPatch(cfg: AppSettings): Partial<AppSettings> | nul
   }
 }
 
-function createTabId(): string {
-  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function createSessionTab(session: SessionConfig): OpenTab {
-  const mode = session.protocol === "ftp" ? "sftp" : session.defaultMode || "shell";
-  return {
-    tabId: createTabId(),
-    session,
-    mode,
-    status: "connecting",
-    sftpActivated: mode === "sftp",
-    connectSeq: 1,
-  };
-}
-
 export default function App() {
   const [sessions, setSessions] = useState<SessionConfig[]>([]);
   const [groupAction, setGroupAction] = useState<GroupManagerAction | null>(null);
@@ -171,13 +148,20 @@ export default function App() {
 
   useEffect(() => {
     const win = getCurrentWindow();
-    let unlisten: (() => void) | undefined;
+    let frame = 0;
     const sync = () => {
-      win.isMaximized().then(setWindowMaximized).catch(() => {});
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        win.isMaximized().then(setWindowMaximized).catch(() => {});
+      });
     };
     sync();
-    win.onResized(sync).then((fn) => { unlisten = fn; }).catch(() => {});
-    return () => { unlisten?.(); };
+    const subscription = win.onResized(sync);
+    return () => {
+      cancelAnimationFrame(frame);
+      void subscription.then(stop => stop()).catch(() => {});
+    };
   }, []);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [favoriteAssetNames, setFavoriteAssetNames] = useState<Record<string,string>>({});
@@ -202,33 +186,13 @@ export default function App() {
   const [customGroups, setCustomGroups] = useState<string[]>([]);
   const [backupChanges, setBackupChanges] = useState<{ changedAt?: number } | null>();
   const [tabs, setTabs] = useState<OpenTab[]>([]);
-  const [tabMenu, setTabMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
-  useEffect(() => {
-    if (!tabMenu) return;
-    const dismiss = () => setTabMenu(null);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
-    };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("blur", dismiss);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("blur", dismiss);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [tabMenu]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizingSidebar, setResizingSidebar] = useState(false);
-  const [splitView, setSplitView] = useState(false);
-  const [splitRatio, setSplitRatio] = useState<number>(DEFAULT_SPLIT_RATIO);
-  const [resizingSplit, setResizingSplit] = useState(false);
   const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
   const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(DEFAULT_BOTTOM_PANEL_HEIGHT);
   const [resizingBottomPanel, setResizingBottomPanel] = useState(false);
-  const tabBodyRef = useRef<HTMLDivElement | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<SessionConfig | null>(null);
   const [newSessionGroup, setNewSessionGroup] = useState<string | undefined>(undefined);
@@ -254,6 +218,12 @@ export default function App() {
   const availableUpdate = updateResult?.hasUpdate ? updateResult : null;
 
   const [locked, setLocked] = useState<boolean | null>(null);
+  const [protectedMode, setProtectedMode] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [recovery, setRecovery] = useState("");
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [idleMinutes, setIdleMinutes] = useState(0);
+  const lockEpoch = useRef(0);
   const [unlockPw, setUnlockPw] = useState("");
   const [unlockError, setUnlockError] = useState<string | null>(null);
 
@@ -267,29 +237,11 @@ export default function App() {
     setActiveTabId(MANAGER_TAB_ID);
   }, []);
 
-  const closeManagerTab = useCallback(() => {
-    setManagerTabOpen(false);
-    setActiveTabId((prev) =>
-      prev === MANAGER_TAB_ID
-        ? (tabs[tabs.length - 1]?.tabId ?? (settingsTabOpen ? SETTINGS_TAB_ID : null))
-        : prev,
-    );
-  }, [tabs, settingsTabOpen]);
-
   const openSettingsTab = useCallback((category?: SettingsTab) => {
     if (category) setSettingsCategory(category);
     setSettingsTabOpen(true);
     setActiveTabId(SETTINGS_TAB_ID);
   }, []);
-
-  const closeSettingsTab = useCallback(() => {
-    setSettingsTabOpen(false);
-    setActiveTabId((prev) =>
-      prev === SETTINGS_TAB_ID
-        ? (tabs[tabs.length - 1]?.tabId ?? (managerTabOpen ? MANAGER_TAB_ID : null))
-        : prev,
-    );
-  }, [tabs, managerTabOpen]);
 
   const handleSidebarResizeStart = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
@@ -326,37 +278,6 @@ export default function App() {
     api.patchAppSettings({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH }).catch(console.error);
   };
 
-  const handleSplitResizeStart = (e: ReactMouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const container = tabBodyRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.height <= 0) return;
-
-    setResizingSplit(true);
-    document.body.style.cursor = "row-resize";
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setSplitRatio(Math.min(80, Math.max(20, pct)));
-    };
-
-    const onMouseUp = () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onMouseUp);
-      document.body.style.cursor = "";
-      setResizingSplit(false);
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onMouseUp);
-  };
-
-  const resetSplitRatio = () => {
-    setSplitRatio(DEFAULT_SPLIT_RATIO);
-  };
-
   const handleBottomPanelResizeStart = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -391,6 +312,7 @@ export default function App() {
     api
       .masterPasswordStatus()
       .then((status) => {
+        setProtectedMode(status.enabled);
         if (status.enabled && !status.unlocked) {
           setLocked(true);
         } else {
@@ -398,15 +320,16 @@ export default function App() {
           api.listSessions().then(setSessions).catch(console.error);
         }
       })
-      .catch(() => {
-        setLocked(false);
-        api.listSessions().then(setSessions).catch(console.error);
+      .catch((error) => {
+        setLocked(true);
+        setUnlockError(String(error));
       });
 
     api
       .getAppSettings()
       .then(async (initialCfg) => {
         let cfg = initialCfg;
+        setIdleMinutes(initialCfg.idleLockMinutes);
         const migrationPatch = buildLegacyMigrationPatch(cfg);
         if (migrationPatch) {
           try {
@@ -440,29 +363,107 @@ export default function App() {
       })
       .catch(() => setBackupChanges(null));
 
-    let unlistenSettings: (() => void) | undefined;
-    listen("app:open-settings", () => {
+    const unlistenSettings = listen("app:open-settings", () => {
       setSettingsCategory("general");
       setSettingsTabOpen(true);
       setActiveTabId(SETTINGS_TAB_ID);
-    }).then((fn) => {
-      unlistenSettings = fn;
     });
     return () => {
-      unlistenSettings?.();
+      void unlistenSettings.then(stop => stop());
     };
   }, []);
 
+  useEffect(() => {
+    const refresh = () => void api.masterPasswordStatus().then(status => setProtectedMode(status.enabled));
+    const lock = () => {
+      lockEpoch.current++;
+      document.documentElement.dataset.locked = "true";
+      document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach(dialog => dialog.close());
+      setLocked(true);
+      setUnlockPw(""); setUnlockError(null); setRecovery(""); setRecovering(false);
+      setModalOpen(false); setEditingSession(null); setGroupAction(null);
+      const clear = (s: SessionConfig) => ({ ...s, password: undefined, passphrase: undefined });
+      setSessions([]);
+      setTabs(items => items.map(t => ({ ...t, session: clear(t.session) })));
+      setGateway(g => g && ({ ...g, config: clear(g.config) }));
+    };
+    const changed = (e: Event) => setIdleMinutes((e as CustomEvent<AppSettings>).detail.idleLockMinutes);
+    const listeners = [
+      listen("app:locked", lock),
+      listen("app:confirm-quit", () => {
+        if (document.documentElement.dataset.locked) {
+          void message("仍有传输任务，请先解锁再退出。");
+          return;
+        }
+        void whenTransfersFinish("退出", promptForm, api.quitWorkspace).catch(e => message(String(e)));
+      }),
+    ];
+    window.addEventListener("shellx:master-changed", refresh);
+    window.addEventListener("shellx:settings-changed", changed);
+    return () => {
+      listeners.forEach(p => void p.then(stop => stop()));
+      window.removeEventListener("shellx:master-changed", refresh);
+      window.removeEventListener("shellx:settings-changed", changed);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (locked) document.documentElement.dataset.locked = "true";
+    if (locked !== false) return;
+    delete document.documentElement.dataset.locked;
+    window.dispatchEvent(new Event("shellx:unlocked"));
+    if (!protectedMode) return;
+    let timer: number | undefined;
+    const reset = () => {
+      if (!idleMinutes) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void api.lockWorkspace(), idleMinutes * 60000);
+    };
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyL") {
+        event.preventDefault();
+        void api.lockWorkspace();
+      } else reset();
+    };
+    reset();
+    window.addEventListener("keydown", shortcut, true);
+    window.addEventListener("pointermove", reset);
+    window.addEventListener("pointerdown", reset);
+    window.addEventListener("wheel", reset);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("keydown", shortcut, true);
+      window.removeEventListener("pointermove", reset);
+      window.removeEventListener("pointerdown", reset);
+      window.removeEventListener("wheel", reset);
+    };
+  }, [locked, protectedMode, idleMinutes]);
+
   const handleUnlock = async () => {
+    if (unlockBusy) return;
+    const epoch = lockEpoch.current;
+    setUnlockBusy(true);
     setUnlockError(null);
     try {
-      await api.unlockMasterPassword(unlockPw);
-      setUnlockPw("");
-      setLocked(false);
+      if (recovering) await api.recoverMasterPassword(recovery, unlockPw);
+      else await api.unlockMasterPassword(unlockPw);
       const list = await api.listSessions();
+      if (epoch !== lockEpoch.current) return;
+      setUnlockPw(""); setRecovery(""); setRecovering(false);
+      setProtectedMode(true);
       setSessions(list);
+      const credentials = (s: SessionConfig) => {
+        const saved = list.find(v => v.id === s.id && v.host === s.host && v.port === s.port &&
+          v.protocol === s.protocol && v.username === s.username);
+        return saved ? { ...s, password: saved.password, passphrase: saved.passphrase } : s;
+      };
+      setTabs(items => items.map(t => ({ ...t, session: credentials(t.session) })));
+      setGateway(g => g && ({ ...g, config: credentials(g.config) }));
+      setLocked(false);
     } catch (e) {
       setUnlockError(String(e));
+    } finally {
+      setUnlockBusy(false);
     }
   };
 
@@ -473,7 +474,13 @@ export default function App() {
   const showGatewayLogin = activeTabId === JUMP_ID || (preparingActive && !gateway?.apiId && !gateway?.web);
   const isJumpActive = jumpOpen && (showGatewayLogin || !!jumpAsset);
   const [directPrompt, setDirectPrompt] = useState(false);
-  const jumpHidden = directPrompt || modalOpen || resizingSidebar || locked !== false;
+  const [background, setBackground] = useState(document.hidden);
+  useEffect(() => {
+    const changed = () => setBackground(document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
+  const jumpHidden = background || directPrompt || modalOpen || resizingSidebar || locked !== false;
   const showJumpDirectory = useCallback(() => {
     setSidebarOpen(true);
     setActiveTabId(current => {
@@ -482,15 +489,6 @@ export default function App() {
     });
   }, [gateway?.apiId, jumpSessions]);
 
-  const closeAsset = (id: string) => {
-    setJumpSessions(prev => prev.filter(s => s.id !== id));
-    if (jumpAsset?.id === id) {
-      const index = jumpSessions.indexOf(jumpAsset);
-      const next = jumpSessions[index + 1] ?? jumpSessions[index - 1];
-      setActiveTabId(next ? JUMP_ID + next.id : JUMP_ID);
-      if (!next) setSidebarOpen(true);
-    }
-  };
   const closeJump = () => {
     setGateway(null);
     if (isJumpActive) setActiveTabId(tabs[tabs.length - 1]?.tabId ?? (managerTabOpen ? MANAGER_TAB_ID : settingsTabOpen ? SETTINGS_TAB_ID : null));
@@ -570,352 +568,94 @@ export default function App() {
   const openGateway = useCallback((config: SessionConfig, options: { fresh?: boolean; test?: boolean; favoriteAssetKey?: string } = {}) => {
     const { fresh = false, test = false, favoriteAssetKey } = options;
     if (!fresh && gateway && !gateway.test && gateway.config.id === config.id && config.id) {
-      showJumpDirectory();
-      return;
+      if (favoriteAssetKey) {
+        setGateway({ ...gateway, deferred: false, reopenAsset: { key: favoriteAssetKey } });
+        setSidebarOpen(true);
+        setActiveTabId(JUMP_ID);
+      } else showJumpDirectory();
+      return true;
     }
     if (jumpSessions.length) {
       void message("请先关闭已连接的资产标签，再切换或重新登录堡垒机。");
-      return;
+      return false;
     }
     let origin: string;
     try { origin = new URL("https://" + config.host + ":" + config.port).origin; }
-    catch { void message("堡垒机地址无效，请编辑会话"); return; }
+    catch { void message("堡垒机地址无效，请编辑会话"); return false; }
     setGateway({config, origin, profile: fresh || !config.id ? crypto.randomUUID() : config.id,
       deferred: !favoriteAssetKey && !fresh && !test && !!config.id && !!config.jump?.autoLogin && !!config.password,
       test, favoriteAssetKey, temporary: test || fresh || !config.id});
     setSidebarOpen(true);
     setActiveTabId(JUMP_ID);
+    return true;
   }, [gateway, jumpSessions.length, showJumpDirectory]);
 
-  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false, preparing?: AbortController) => {
-    if (session.protocol === "jumpserver") {
-      openGateway(session, { fresh: forceNew });
-      return;
+  const connections = useSessionTabs({
+    tabs, setTabs, setActiveTabId, setSessions, markBackupDirty, openGateway,
+  });
+  const { openSessionTab, reconnectTab } = connections;
+  const splits = useTerminalSplits(tabs, setTabs, activeTab, activeTabId, setActiveTabId);
+  const { splitView, switchMode, reconnectSplitPane, toggleSplitView } = splits;
+
+  const items = tabItems({ tabs, gateway, jumpSessions, jumpStatuses, managerTabOpen, settingsTabOpen });
+  const recent = useRecentTabs(sessions, locked === false && !modalOpen && !groupAction, async target => {
+    if (target.kind === "manager") { openManagerTab(); return true; }
+    if (target.kind === "settings") { openSettingsTab(); return true; }
+    const session = sessions.find(s => s.id === target.id);
+    if (!session) return false;
+    if (target.kind === "gateway") {
+      return openGateway(session, { favoriteAssetKey: target.assetKey });
     }
-    if (!forceNew) {
-      const existing = tabs.find((t) => t.session.id === session.id);
-      if (existing) {
-        setActiveTabId(existing.tabId);
-        return;
-      }
-    }
-    let resolved = session;
-    if (session.authType === "password" && !session.password) {
-      const data = await promptForm(
-        `输入密码 · ${session.name}`,
-        <>
-          <small>
-            {session.username ? `${session.username}@` : ""}
-            {session.host}:{session.port}
-          </small>
-          {!session.username && (
-            <label>
-              用户名
-              <input name="username" autoFocus required placeholder="请输入用户名" autoComplete="off" />
-            </label>
-          )}
-          <label>
-            密码
-            <input
-              name="password"
-              type="password"
-              autoFocus={!!session.username}
-              placeholder="请输入密码（留空则尝试空密码）"
-              autoComplete="off"
-            />
-          </label>
-          {session.id && <label>
-            <input name="remember" type="checkbox" defaultChecked />
-            记住密码并保存到该会话
-          </label>}
-        </>,
-        ["连接"],
-        preparing?.signal,
-      );
-      if (!data) return;
-      const password = String(data.get("password") ?? "");
-      const username = session.username || String(data.get("username") ?? "").trim();
-      resolved = { ...session, username, password };
-      if (data.has("remember") && session.id) {
-        try {
-          const updated = await api.upsertSession(resolved);
-          setSessions(updated);
-          markBackupDirty();
-          resolved = updated.find((s) => s.id === session.id) ?? resolved;
-        } catch (e) {
-          console.error(e);
-        }
-      }
-    }
-    if (preparing) {
-      if (preparing.signal.aborted) return;
-      setTabs(prev => prev.map(tab => tab.preparing === preparing
-        ? { ...tab, session: resolved, preparing: undefined } : tab));
-      return true;
-    }
-    const newTab = createSessionTab(resolved);
-    setTabs((prev) => [...prev, newTab]);
-    setActiveTabId(newTab.tabId);
-  }, [tabs, markBackupDirty, openGateway]);
+    const opened = await openSessionTab(session, true, undefined, target.layout);
+    return !!opened;
+  });
 
-  const switchMode = useCallback((tabId: string, mode: TabMode) => {
-    setSplitView(false);
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId
-          ? { ...t, mode, sftpActivated: t.sftpActivated || mode === "sftp" }
-          : t,
-      ),
-    );
-  }, []);
-
-  const splitTerminal = (source: OpenTab, verticallyStacked: boolean) => {
-    setTabMenu(null);
-    setSplitView(false);
-    setActiveTabId(source.tabId);
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId !== source.tabId
-          ? t
-          : {
-              ...t,
-              mode: "shell",
-              split: t.split
-                ? { ...t.split, stacked: verticallyStacked }
-                : {
-                    paneId: createTabId(),
-                    stacked: verticallyStacked,
-                    ratio: 50,
-                    status: "connecting",
-                    connectSeq: 1,
-                  },
-            },
-      ),
-    );
-  };
-
-  const unsplitTerminal = (tabId: string) => {
-    const target = tabs.find((t) => t.tabId === tabId);
-    if (!target?.split) return;
-    api.sshDisconnect(target.split.paneId).catch(() => {});
-    setTabs((prev) =>
-      prev.map((t) => (t.tabId === tabId ? { ...t, split: undefined } : t)),
-    );
-  };
-
-  const closeSplitPane = (tabId: string, which: "primary" | "secondary") => {
-    if (which === "secondary") {
-      unsplitTerminal(tabId);
-      return;
-    }
-    const target = tabs.find((t) => t.tabId === tabId);
-    if (!target?.split) return;
-    const promoted = target.split;
-    api.sshDisconnect(tabId).catch(() => {});
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId
-          ? {
-              ...t,
-              tabId: promoted.paneId,
-              slotKey: t.slotKey ?? t.tabId,
-              status: promoted.status,
-              error: promoted.error,
-              connectSeq: promoted.connectSeq,
-              sftpActivated: false,
-              split: undefined,
-            }
-          : t,
-      ),
-    );
-    if (activeTabId === tabId) {
-      setActiveTabId(promoted.paneId);
-    }
-  };
-
-  const updateSplitRatio = useCallback((tabId: string, ratio: number) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId && t.split ? { ...t, split: { ...t.split, ratio } } : t,
-      ),
-    );
-  }, []);
-
-  const updateSplitStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId && t.split
-          ? { ...t, split: { ...t.split, status, error } }
-          : t,
-      ),
-    );
-  }, []);
-
-  const reconnectSplitPane = useCallback((tabId: string) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId && t.split
-          ? {
-              ...t,
-              split: {
-                ...t.split,
-                status: "connecting",
-                error: undefined,
-                connectSeq: t.split.connectSeq + 1,
-              },
-            }
-          : t,
-      ),
-    );
-  }, []);
-
-  const toggleSplitView = useCallback(() => {
-    setSplitView((prev) => {
-      const next = !prev;
-      if (next && activeTabId) {
-        setTabs((tabsPrev) =>
-          tabsPrev.map((t) =>
-            t.tabId === activeTabId && !t.sftpActivated
-              ? { ...t, sftpActivated: true }
-              : t,
-          ),
-        );
-      }
-      return next;
-    });
-  }, [activeTabId]);
-
-  useEffect(() => {
-    if (!splitView || !activeTab || activeTab.sftpActivated) return;
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === activeTab.tabId ? { ...t, sftpActivated: true } : t,
-      ),
-    );
-  }, [splitView, activeTab]);
-
-  const releaseTab = (target: OpenTab) => {
-    if (target.preparing) {
-      target.preparing.abort();
-      return;
-    }
-    if (target.split) api.sshDisconnect(target.split.paneId).catch(() => {});
-    if (target.session.protocol === "ftp") {
-      api.ftpDisconnect(target.tabId).catch(() => {});
-    } else {
-      api.sshDisconnect(target.tabId).catch(() => {});
-    }
-  };
-
-  const closeTab = (tabId: string) => {
-    const target = tabs.find(t => t.tabId === tabId);
-    if (!target) return;
-    releaseTab(target);
-    if (target.preparing) return;
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.tabId === tabId);
-      const next = prev.filter((t) => t.tabId !== tabId);
-      if (activeTabId === tabId) {
-        const fallback =
-          next[Math.min(idx, next.length - 1)]?.tabId ??
-          (managerTabOpen ? MANAGER_TAB_ID : settingsTabOpen ? SETTINGS_TAB_ID : null);
-        setActiveTabId(fallback);
-      }
-      return next;
-    });
-  };
-
-  const showGatewayTab = jumpOpen && !gateway?.apiId && !gateway?.deferred;
-  const tabOrder = [
-    ...tabs.map(t => t.tabId),
-    ...(showGatewayTab ? [JUMP_ID] : []),
-    ...jumpSessions.map(s => JUMP_ID + s.id),
-    ...(managerTabOpen ? [MANAGER_TAB_ID] : []),
-    ...(settingsTabOpen ? [SETTINGS_TAB_ID] : []),
-  ];
-  const openTabMenu = (tabId: string) => async (event: ReactMouseEvent) => {
-    event.preventDefault();
-    const { clientX: x, clientY: y } = event;
-    // A native child WebView covers HTML overlays. Keep it visible under a native menu.
-    if (isJumpActive) {
-      try {
-        const items = tabMenuItems(tabId).map(({ text, enabled, action }) => ({ text, enabled, action }));
-        const menu = await Menu.new({ items });
-        try {
-          await menu.popup(new LogicalPosition(x, y));
-        } finally {
-          await menu.close();
-        }
-      } catch (error) {
-        await message(String(error), { title: "无法打开标签菜单", kind: "error" });
+  const workspace = useRef({ tabs, items, jumpSessions, activeTabId, jumpAsset, gateway });
+  useLayoutEffect(() => {
+    workspace.current = { tabs, items, jumpSessions, activeTabId, jumpAsset, gateway };
+  });
+  const closeTabs = async (ids: string[], keep?: string) => {
+    const decision = await guardClose(ids, promptForm);
+    if (decision === "cancel" || document.documentElement.dataset.locked) return;
+    const { tabs, items, jumpSessions, activeTabId, jumpAsset, gateway } = workspace.current;
+    const exists = (id: string) => items.some(item => item.id === id) || (id === JUMP_ID && !!gateway);
+    ids = ids.filter(exists);
+    if (keep && !exists(keep)) keep = undefined;
+    const retained = new Set(ids.filter(transferring));
+    const keepGateway = jumpSessions.some(s => !ids.includes(JUMP_ID + s.id)) ||
+      tabs.some(t => t.preparing && !ids.includes(t.tabId));
+    const { closing, closed } = planClose(items, ids, retained, keepGateway);
+    if (!closing.size) {
+      if (!keep && activeTabId && retained.has(activeTabId)) {
+        const other = tabs.find(t => t.tabId !== activeTabId);
+        if (other) setActiveTabId(other.tabId);
+        else openManagerTab();
       }
       return;
     }
-    setTabMenu({ tabId, x: Math.min(x, window.innerWidth - 180),
-      y: Math.min(y, window.innerHeight - 200) });
-  };
-  const closeSelectedTabs = (keepId: string, ids: string[]) => {
-    const closing = new Set(ids);
-    const remainingAssets = jumpSessions.filter(s => !closing.has(JUMP_ID + s.id));
-    const remainingTabs = tabs.filter(t => !closing.has(t.tabId));
+    recent.remember(closed, activeTabId);
     for (const tab of tabs) if (closing.has(tab.tabId)) releaseTab(tab);
     setTabs(prev => prev.filter(t => !closing.has(t.tabId)));
     setJumpSessions(prev => prev.filter(s => !closing.has(JUMP_ID + s.id)));
     if (closing.has(MANAGER_TAB_ID)) setManagerTabOpen(false);
     if (closing.has(SETTINGS_TAB_ID)) setSettingsTabOpen(false);
-    // A retained web session still needs its gateway.
-    if (closing.has(JUMP_ID) && !remainingAssets.length && !remainingTabs.some(t => t.preparing)) {
-      setGateway(null);
+    if (closing.has(JUMP_ID)) setGateway(null);
+    if (keep) setActiveTabId(keep);
+    else if (activeTabId && closing.has(activeTabId)) {
+      const index = items.findIndex(item => item.id === activeTabId);
+      const remaining = items.filter(item => !closing.has(item.id));
+      const next = remaining[Math.min(index, remaining.length - 1)];
+      if (jumpAsset && jumpSessions.length === 1 && !closing.has(JUMP_ID)) {
+        setActiveTabId(JUMP_ID);
+        setSidebarOpen(true);
+      } else setActiveTabId(next?.id ?? null);
     }
-    setActiveTabId(keepId);
   };
-
-  const tabMenuItems = (id: string) => {
-    const tab = tabs.find(t => t.tabId === id);
-    const right = tabOrder.slice(tabOrder.indexOf(id) + 1);
-    const others = tabOrder.filter(other => other !== id);
-    const items = [
-      { text: "关闭", icon: X, enabled: id !== JUMP_ID || !jumpSessions.length, action: () => {
-        if (tab) closeTab(id);
-        else if (id === SETTINGS_TAB_ID) closeSettingsTab();
-        else if (id === MANAGER_TAB_ID) closeManagerTab();
-        else if (id === JUMP_ID) closeJump();
-        else closeAsset(id.slice(JUMP_ID.length));
-      } },
-      { text: "关闭右侧全部", icon: ArrowRightToLine, enabled: !!right.length,
-        action: () => closeSelectedTabs(id, right) },
-      { text: "关闭其它标签", icon: ListX, enabled: !!others.length,
-        action: () => closeSelectedTabs(id, others) },
-    ];
-    if (tab && !tab.preparing) {
-      items.push(
-        { text: "重连", icon: RotateCw, enabled: true, action: () => reconnectTab(id) },
-        { text: "复制标签", icon: Copy, enabled: true,
-          action: () => { void openSessionTab({ ...tab.session, defaultMode: tab.mode }, true); } },
-      );
-    }
-    return items;
-  };
-
-  const updateTabStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
-    setTabs((prev) =>
-      prev.map((t) => (t.tabId === tabId ? { ...t, status, error } : t)),
-    );
-  }, []);
-
-  const reconnectTab = useCallback((tabId: string) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId
-          ? { ...t, status: "connecting", error: undefined, connectSeq: t.connectSeq + 1 }
-          : t,
-      ),
-    );
-  }, []);
 
   // F5 => refresh active pane/session without reloading WebView; Alt+1/2/O shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (locked !== false) { if (e.key === "F5") e.preventDefault(); return; }
       if (groupAction || document.querySelector("dialog[open]")) return;
       if (e.key === "F5") {
         e.preventDefault();
@@ -956,7 +696,7 @@ export default function App() {
         return;
       }
       if (!activeTabId) return;
-      if (e.key === "1") {
+      if (e.key === "1" && activeTab?.session.protocol !== "ftp") {
         e.preventDefault();
         switchMode(activeTabId, "shell");
       } else if (e.key === "2") {
@@ -1063,6 +803,7 @@ export default function App() {
         <div className="titlebar-drag-spacer" data-tauri-drag-region />
 
         <div className="toolbar-right">
+          {protectedMode && !locked && <button className="window-ctrl-btn" title="锁定工作区 (Ctrl+Shift+L)" aria-label="锁定工作区" onClick={() => void api.lockWorkspace()}><Lock size={14} /></button>}
           <LayoutControls
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1116,7 +857,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="app-shell">
+      <div className="app-shell" inert={locked !== false} style={locked !== false ? { visibility: "hidden" } : undefined}>
         <nav className="activity-bar" aria-label="主活动栏">
           <div className="activity-bar-top">
             <button
@@ -1196,7 +937,11 @@ export default function App() {
                   const tab = createSessionTab({ ...gateway.config, id:"", name, protocol:"ssh", defaultMode:"shell" });
                   preparing.signal.addEventListener("abort", () => {
                     setTabs(prev => prev.filter(t => t.preparing !== preparing));
-                    setActiveTabId(current => current === tab.tabId ? activeTabId : current);
+                    const latest = workspace.current;
+                    const remaining = latest.items.filter(item => item.id !== tab.tabId);
+                    const fallback = remaining.find(item => item.id === activeTabId)?.id
+                      ?? (latest.gateway ? JUMP_ID : remaining.at(-1)?.id ?? null);
+                    setActiveTabId(current => current === tab.tabId ? fallback : current);
                   }, { once: true });
                   setTabs(prev => [...prev, { ...tab, jumpAssetKey:key, preparing }]);
                   setActiveTabId(tab.tabId);
@@ -1241,339 +986,26 @@ export default function App() {
 
         <main className="workspace">
           <div className="workspace-main">
-          <div className="tab-bar">
-            {tabs.map((tab) => (
-              <div
-                key={tab.tabId}
-                ref={tab.jumpAssetKey && tab.tabId === activeTabId ? el => {
-                  el?.scrollIntoView({block:"nearest", inline:"nearest"});
-                } : undefined}
-                className={`host-tab ${tab.tabId === activeTabId ? "active" : ""}`}
-                onClick={() => setActiveTabId(tab.tabId)}
-                onContextMenu={openTabMenu(tab.tabId)}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    closeTab(tab.tabId);
-                  }
-                }}
-              >
-                <span className={`status-dot ${tab.status}`} />
-                <span className="host-tab-title">{tab.session.name}</span>
-                {tab.jumpAssetKey && tab.status === "connecting" && (
-                  <small role="status" style={{flexShrink:0,color:"var(--warning)"}}>
-                    {tab.preparing ? "加载中…" : "连接中…"}
-                  </small>
-                )}
-                <button
-                  className="icon-btn"
-                  style={{ width: 18, height: 18 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeTab(tab.tabId);
-                  }}
-                  title="关闭标签"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            ))}
+          <TabBar items={items} active={activeTabId} nativeMenu={isJumpActive} locked={locked !== false}
+            recent={recent} select={setActiveTabId} close={closeTabs} reconnect={reconnectTab}
+            manager={openManagerTab} duplicate={id => {
+              const tab = tabs.find(t => t.tabId === id);
+              if (tab) void openSessionTab({ ...tab.session, defaultMode: tab.mode }, true);
+            }} />
 
-            {showGatewayTab && (
-              <div className={`host-tab ${activeTabId === JUMP_ID ? "active" : ""}`}
-                onContextMenu={openTabMenu(JUMP_ID)}
-                onClick={() => setActiveTabId(JUMP_ID)}
-                onAuxClick={e => { if (e.button === 1 && !jumpSessions.length) closeJump(); }}>
-                <Globe size={13} className="host-tab-icon" />
-                <span className="host-tab-title">{gateway?.config.name || "JumpServer"}</span>
-                <button className="icon-btn" disabled={!!jumpSessions.length} title={jumpSessions.length ? "请先关闭资产标签" : "关闭 JumpServer"}
-                  onClick={e => { e.stopPropagation(); closeJump(); }}>
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-            {jumpSessions.map(s => (
-              <div key={s.id} className={`host-tab ${jumpAsset === s ? "active" : ""}`}
-                onContextMenu={openTabMenu(JUMP_ID + s.id)}
-                onClick={() => setActiveTabId(JUMP_ID + s.id)}
-                onAuxClick={e => { if (e.button === 1) closeAsset(s.id); }}>
-                <span className={`status-dot ${jumpStatuses.get(s) ?? "connecting"}`} />
-                <Globe size={13} /><span className="host-tab-title" title={s.protocol.toUpperCase() + " · " + s.address}>{s.name || s.address}</span>
-                <button className="icon-btn" title="关闭资产" onClick={e => {e.stopPropagation(); closeAsset(s.id);}}><X size={12}/></button>
-              </div>
-            ))}
-            {managerTabOpen && (
-              <div
-                key={MANAGER_TAB_ID}
-                className={`host-tab ${isManagerActive ? "active" : ""}`}
-                onContextMenu={openTabMenu(MANAGER_TAB_ID)}
-                onClick={() => setActiveTabId(MANAGER_TAB_ID)}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    closeManagerTab();
-                  }
-                }}
-              >
-                <MonitorCog size={13} className="host-tab-icon" />
-                <span className="host-tab-title">会话管理</span>
-                <button
-                  className="icon-btn"
-                  style={{ width: 18, height: 18 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeManagerTab();
-                  }}
-                  title="关闭会话管理标签"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
-            {settingsTabOpen && (
-              <div
-                key={SETTINGS_TAB_ID}
-                className={`host-tab ${isSettingsActive ? "active" : ""}`}
-                onContextMenu={openTabMenu(SETTINGS_TAB_ID)}
-                onClick={() => setActiveTabId(SETTINGS_TAB_ID)}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    closeSettingsTab();
-                  }
-                }}
-              >
-                <Settings size={13} className="host-tab-icon" />
-                <span className="host-tab-title">系统设置</span>
-                <button
-                  className="icon-btn"
-                  style={{ width: 18, height: 18 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closeSettingsTab();
-                  }}
-                  title="关闭设置标签"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-
-            <button
-              className="icon-btn"
-              onClick={openManagerTab}
-              title="打开会话管理 (Alt+O)"
-            >
-              <Plus size={15} />
-            </button>
-          </div>
-
-          {tabMenu && tabOrder.includes(tabMenu.tabId) && (
-            <div
-              className="ctx-menu"
-              style={{ left: tabMenu.x, top: tabMenu.y }}
-              onPointerDown={(event) => event.stopPropagation()}
-              onContextMenu={(event) => event.preventDefault()}
-            >
-              {tabMenuItems(tabMenu.tabId).map(({ text, icon: Icon, enabled, action }) => (
-                <button key={text} className="ctx-item" disabled={!enabled} onClick={() => {
-                  setTabMenu(null);
-                  action();
-                }}>
-                  <Icon size={13} />{text}
-                </button>
-              ))}
-            </div>
-          )}
-
-        {activeTab && (
-          <div className="mode-bar">
-            <div className="mode-switch">
-              {activeTab.session.protocol !== "ftp" && (
-                <button
-                  className={`mode-btn ${!splitView && activeTab.mode === "shell" ? "active" : ""}`}
-                  onClick={() => switchMode(activeTab.tabId, "shell")}
-                  title="切换到 SSH 终端 (Alt+1)"
-                >
-                  <TerminalIcon size={14} />
-                  Shell 终端
-                </button>
-              )}
-              <button
-                className={`mode-btn ${!splitView && activeTab.mode === "sftp" ? "active" : ""}`}
-                onClick={() => switchMode(activeTab.tabId, "sftp")}
-                title="切换到文件管理 (Alt+2)"
-              >
-                <FolderOpen size={14} />
-                {activeTab.session.protocol === "ftp" ? "FTP 文件" : "SFTP 文件"}
-              </button>
-              {activeTab.session.protocol !== "ftp" && (
-                <button
-                  className={`mode-btn ${splitView ? "active" : ""}`}
-                  onClick={toggleSplitView}
-                  title="同时显示 Shell 与 SFTP (Alt+3)"
-                >
-                  <Columns2 size={14} />
-                  分屏
-                </button>
-              )}
-            </div>
-
-            <div className="mode-info">
-              <span className="mode-host">
-                {activeTab.session.username}@{activeTab.session.host}:{activeTab.session.port}
-              </span>
-            </div>
-          </div>
-        )}
-
-        {tabs.length > 0 && (
-          <div
-            className="tab-body"
-            ref={tabBodyRef}
-            style={{ display: isSpecialTabActive ? "none" : undefined }}
-          >
-            {tabs.map((tab) => {
-              if (tab.preparing) return null;
-              const isActive = !isSpecialTabActive && tab.tabId === activeTabId;
-              const isSplit = isActive && splitView && tab.session.protocol !== "ftp";
-              const showTerminal = isActive && (isSplit || tab.mode === "shell");
-              const showShellSplit = isActive && !isSplit && tab.mode === "shell" && !!tab.split;
-              const showSftp = isActive && (isSplit || tab.mode === "sftp");
-              return (
-                <div
-                  key={tab.slotKey ?? tab.tabId}
-                  className={`pane-slot ${isActive ? "" : "hidden"} ${isSplit ? "split-mode" : ""}`}
-                >
-                  {tab.session.protocol !== "ftp" && (
-                    <div
-                      key="terminal"
-                      className={`pane-host ${showShellSplit ? (tab.split!.stacked ? "shell-split-v" : "shell-split-h") : ""}`}
-                      style={
-                        isSplit
-                          ? { flex: `0 0 ${splitRatio}%` }
-                          : { display: showTerminal ? "flex" : "none" }
-                      }
-                    >
-                      <div
-                        key={tab.tabId}
-                        className="pane-host"
-                        style={showShellSplit ? { flex: `0 0 ${tab.split!.ratio}%` } : undefined}
-                      >
-                        <TerminalPane
-                          tabId={tab.tabId}
-                          session={tab.session}
-                          visible={showTerminal}
-                          status={tab.status}
-                          error={tab.error}
-                          connectSeq={tab.connectSeq}
-                          onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                          onReconnect={() => reconnectTab(tab.tabId)}
-                          splitStacked={showShellSplit ? tab.split!.stacked : undefined}
-                          onSplit={(stacked) => splitTerminal(tab, stacked)}
-                          onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
-                          onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "primary") : undefined}
-                        />
-                      </div>
-                      {tab.split && (
-                        <>
-                          {showShellSplit && (
-                            <div
-                              key="shell-divider"
-                              className={`sx-divider ${tab.split.stacked ? "vertical" : "horizontal"}`}
-                              onDoubleClick={() => updateSplitRatio(tab.tabId, 50)}
-                              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-                              onPointerMove={(e) => {
-                                if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-                                const host = e.currentTarget.parentElement;
-                                if (!host) return;
-                                const r = host.getBoundingClientRect();
-                                const ratio = tab.split!.stacked
-                                  ? (e.clientY - r.top) / r.height
-                                  : (e.clientX - r.left) / r.width;
-                                updateSplitRatio(tab.tabId, Math.max(20, Math.min(80, ratio * 100)));
-                              }}
-                            />
-                          )}
-                          <div
-                            key={tab.split.paneId}
-                            className="pane-host"
-                            style={showShellSplit ? { flex: "1 1 0%" } : { display: "none" }}
-                          >
-                            <TerminalPane
-                              tabId={tab.split.paneId}
-                              session={tab.session}
-                              visible={showShellSplit}
-                              status={tab.split.status}
-                              error={tab.split.error}
-                              connectSeq={tab.split.connectSeq}
-                              onStatusChange={(s, err) => updateSplitStatus(tab.tabId, s, err)}
-                              onReconnect={() => reconnectSplitPane(tab.tabId)}
-                              splitStacked={showShellSplit ? tab.split.stacked : undefined}
-                              onSplit={(stacked) => splitTerminal(tab, stacked)}
-                              onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
-                              onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "secondary") : undefined}
-                            />
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {isSplit && (
-                    <div
-                      key="divider"
-                      className={`pane-split-divider ${resizingSplit ? "active" : ""}`}
-                      onMouseDown={handleSplitResizeStart}
-                      onDoubleClick={resetSplitRatio}
-                      title="拖动调整 Shell 与 SFTP 比例，双击恢复 50/50"
-                    />
-                  )}
-                  <div
-                    key="sftp"
-                    className="pane-host"
-                    style={
-                      isSplit
-                        ? { flex: "1 1 0%" }
-                        : { display: showSftp ? "flex" : "none" }
-                    }
-                  >
-                    <SftpPane
-                      tabId={tab.tabId}
-                      session={tab.session}
-                      visible={showSftp}
-                      activated={tab.sftpActivated}
-                      status={tab.status}
-                      error={tab.error}
-                      connectSeq={tab.connectSeq}
-                      onStatusChange={(s, err) => updateTabStatus(tab.tabId, s, err)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+          <SessionPanes tabs={tabs} activeTab={activeTab} hidden={isSpecialTabActive}
+            measure={locked === false && !background} connections={connections} splits={splits} />
 
         {(gateway?.apiId || gateway?.deferred) && activeTabId === JUMP_ID && (
           <div style={{flex:1,display:"grid",placeItems:"center",color:"var(--text-secondary)"}}>
             从左侧目录选择资产
           </div>
         )}
-        {gateway && <JumpHome key={gateway.profile} gateway={gateway} hasAssets={!!jumpSessions.length}
+        {gateway && <Suspense fallback={null}><JumpHome key={gateway.profile} gateway={gateway} hasAssets={!!jumpSessions.length}
           active={showGatewayLogin} hidden={jumpHidden}
-          change={update=>setGateway(prev => prev?.profile === gateway.profile ? {...prev, ...update} : prev)} />}
-        {gateway && jumpSessions.map(s => <JumpServerPane gateway={gateway} key={s.id} session={s} active={s === jumpAsset} hidden={jumpHidden} onStatusChange={updateJumpStatus} />)}
-        <SessionManagerPane
+          change={update=>setGateway(prev => prev?.profile === gateway.profile ? {...prev, ...update} : prev)} /></Suspense>}
+        {gateway && jumpSessions.map(s => <Suspense fallback={null} key={s.id}><JumpServerPane gateway={gateway} session={s} active={s === jumpAsset} hidden={jumpHidden} onStatusChange={updateJumpStatus} /></Suspense>)}
+        {managerTabOpen && <Suspense fallback={null}><SessionManagerPane
           onImport={async (items) => {
             setSessions(await api.importSessions(items));
             markBackupDirty();
@@ -1593,9 +1025,9 @@ export default function App() {
           }}
           onDuplicate={handleDuplicate}
           onDelete={handleDelete}
-        />
+        /></Suspense>}
 
-        <SettingsPane
+        {settingsTabOpen && locked === false && <Suspense fallback={null}><SettingsPane
           sessions={sessions}
           visible={isSettingsActive}
           activeCategory={settingsCategory}
@@ -1604,7 +1036,7 @@ export default function App() {
           onUpdateChecked={setUpdateResult}
           showOnStartup={showOnStartup}
           onToggleShowOnStartup={handleToggleShowOnStartup}
-        />
+        /></Suspense>}
 
         {!activeTab && !isSpecialTabActive && !preparingActive && (
           <div className="empty-state">
@@ -1677,17 +1109,20 @@ export default function App() {
       )}
 
       {locked && (
-        <div className="modal-backdrop" style={{ zIndex: 200 }}>
+        <div className="modal-backdrop" style={{ zIndex: 100000, top: 35, background: "var(--bg-panel)" }}>
           <div className="modal" style={{ width: 380 }}>
             <div className="modal-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <Lock size={15} />
-                输入主控密码解锁
+                {recovering ? "通过本机恢复密钥重设主控密码" : "输入主控密码解锁"}
               </span>
             </div>
             <div className="modal-body">
               <div className="form-field">
-                <label>主控密码</label>
+                {recovering && <><label>恢复密钥</label>
+                  <input type="password" autoComplete="off" value={recovery} onChange={e => setRecovery(e.target.value)} />
+                  <p>重设后原恢复密钥失效，请重新生成并更新云备份。</p></>}
+                <label>{recovering ? "新主控密码（至少 8 个字符）" : "主控密码"}</label>
                 <input
                   type="password"
                   value={unlockPw}
@@ -1702,8 +1137,11 @@ export default function App() {
               {unlockError && <div className="settings-notice err">{unlockError}</div>}
             </div>
             <div className="modal-footer">
-              <button className="btn btn-primary" onClick={handleUnlock}>
-                解锁
+              <button className="btn" disabled={unlockBusy} onClick={() => { setRecovering(!recovering); setUnlockPw(""); setRecovery(""); setUnlockError(null); }}>
+                {recovering ? "返回" : "使用恢复密钥"}
+              </button>
+              <button className="btn btn-primary" disabled={unlockBusy} onClick={handleUnlock}>
+                {unlockBusy ? "正在验证…" : recovering ? "重设并解锁" : "解锁"}
               </button>
             </div>
           </div>

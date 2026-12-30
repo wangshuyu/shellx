@@ -22,11 +22,17 @@ pub fn log_dir_path() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+static OUTPUT: std::sync::Mutex<Option<(chrono::NaiveDate, fs::File)>> =
+    std::sync::Mutex::new(None);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static WRITE_FAILURES: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_enabled(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+    if ENABLED.swap(enabled, Ordering::Relaxed) && !enabled {
+        if let Ok(mut handle) = OUTPUT.lock() {
+            *handle = None;
+        }
+    }
 }
 
 pub fn install_panic_hook() {
@@ -60,14 +66,7 @@ fn append_log(level: &str, scope: &str, message: &str) {
 }
 
 fn write_log(level: &str, scope: &str, message: &str) -> Result<(), String> {
-    let dir = log_dir_path()?;
     let now = Local::now();
-    let file_path = dir.join(format!("shellx-{}.log", now.format("%Y-%m-%d")));
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file_path)
-        .map_err(|e| e.to_string())?;
     let line = format!(
         "[{}] [{}] [{}] pid={} {}\n",
         now.format("%Y-%m-%d %H:%M:%S%.3f"),
@@ -80,7 +79,32 @@ fn write_log(level: &str, scope: &str, message: &str) -> Result<(), String> {
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect::<String>()
     );
-    file.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    // The panic hook can run on a thread already writing a log line.
+    let mut handle = if std::thread::panicking() {
+        OUTPUT.try_lock().map_err(|_| "日志忙")?
+    } else {
+        OUTPUT.lock().map_err(|_| "日志锁异常")?
+    };
+    if !ENABLED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let day = now.date_naive();
+    if handle.as_ref().is_none_or(|(date, _)| *date != day) {
+        let path = log_dir_path()?.join(format!("shellx-{day}.log"));
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        *handle = Some((day, file));
+    }
+    if let Some((_, file)) = handle.as_mut() {
+        if let Err(e) = file.write_all(line.as_bytes()) {
+            *handle = None;
+            return Err(e.to_string());
+        }
+    }
+    Ok(())
 }
 
 pub fn log_info(scope: &str, message: &str) {
@@ -170,6 +194,8 @@ pub fn get_log_info(max_lines: Option<usize>) -> Result<LogInfo, String> {
 
 #[tauri::command]
 pub fn clear_logs() -> Result<(), String> {
+    let mut handle = OUTPUT.lock().map_err(|_| "日志锁异常")?;
+    *handle = None;
     let dir = log_dir_path()?;
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {

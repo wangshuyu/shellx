@@ -1,0 +1,16 @@
+.mode-info, .mode-host {
+  min-width: 0;
+}
+.mode-host {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ssh-latency {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ssh-latency svg { color: var(--accent); }

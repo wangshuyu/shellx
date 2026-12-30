@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { whenTransfersFinish } from "../activeTransfers";
+import { promptForm } from "./Prompt";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import {
@@ -96,7 +98,7 @@ const NAV_ITEMS: { id: SettingsTab; label: string; icon: typeof Compass }[] = [
   { id: "terminal", label: "终端", icon: Terminal },
   { id: "transfer", label: "传输设置", icon: ArrowLeftRight },
   { id: "logs", label: "日志管理", icon: FileText },
-  { id: "security", label: "主控密码", icon: ShieldCheck },
+  { id: "security", label: "安全与锁定", icon: ShieldCheck },
   { id: "update", label: "更新", icon: Download },
 ];
 
@@ -136,10 +138,12 @@ export function SettingsPane({
     backupDirty: false,
     terminalTheme: "xshell-dark",
     terminalFontSize: 14,
+    terminalScrollback: 10000,
     terminalLineHeight: 1.12,
     terminalCursorStyle: "block",
     terminalCopyOnSelect: true,
     terminalRightClickPaste: false,
+    lockOnWindows: true, lockOnHide: false, idleLockMinutes: 0,
   });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -263,15 +267,29 @@ export function SettingsPane({
       .catch((e) => setNotice({ kind: "err", text: String(e) }));
   };
 
-  const updateExcludeRulesText = (text: string) => {
-    setExcludeRulesText(text);
-    api
-      .patchAppSettings({ transferExcludeRules: text })
-      .then((saved) => {
+  const pendingRules = useRef<Partial<AppSettings>>({});
+  const saveTimer = useRef<number | undefined>(undefined);
+  const saveRules = useCallback(() => {
+    clearTimeout(saveTimer.current);
+    const patch = pendingRules.current;
+    if (!Object.keys(patch).length) return;
+    pendingRules.current = {};
+    api.patchAppSettings(patch)
+      .then(saved => {
         setSettings(saved);
         window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
       })
-      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+      .catch(e => setNotice({ kind: "err", text: String(e) }));
+  }, []);
+  useEffect(() => () => saveRules(), [saveRules, visible, activeCategory]);
+  const scheduleRules = (patch: Partial<AppSettings>) => {
+    Object.assign(pendingRules.current, patch);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(saveRules, 300);
+  };
+  const updateExcludeRulesText = (text: string) => {
+    setExcludeRulesText(text);
+    scheduleRules({ transferExcludeRules: text });
   };
 
   const addPresetRule = (rule: string) => {
@@ -285,13 +303,7 @@ export function SettingsPane({
 
   const updateGlobalExcludeRulesText = (text: string) => {
     setGlobalExcludeRulesText(text);
-    api
-      .patchAppSettings({ globalExcludeRules: text })
-      .then((saved) => {
-        setSettings(saved);
-        window.dispatchEvent(new CustomEvent("shellx:settings-changed", { detail: saved }));
-      })
-      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+    scheduleRules({ globalExcludeRules: text });
   };
 
   const addGlobalPresetRule = (rule: string) => {
@@ -331,10 +343,23 @@ export function SettingsPane({
     }
   };
 
+  const createRecovery = async () => {
+    const form = await promptForm("生成本机恢复密钥", <><p>旧的本机恢复密钥将失效。请输入当前主控密码。</p>
+      <input name="password" type="password" required autoComplete="off" aria-label="当前主控密码" /></>, ["生成"]);
+    if (!form) return;
+    try {
+      const key = await api.createRecoveryKey(String(form.get("password")));
+      await promptForm("请离线保存恢复密钥", <>
+        <p>仅显示这一次。可在本机锁定页重设密码。不要与备份存放在一起。</p>
+        <input readOnly value={key} style={{width:"100%"}} aria-label="恢复密钥" onFocus={e => e.currentTarget.select()} />
+      </>, ["已保存"]);
+    } catch (e) { setNotice({ kind: "err", text: String(e) }); }
+  };
+
   const handleSetMasterPassword = async () => {
     setNotice(null);
-    if (newPw.trim().length < 6) {
-      setNotice({ kind: "err", text: "新主控密码长度不能少于 6 位" });
+    if (Array.from(newPw.trim()).length < 8) {
+      setNotice({ kind: "err", text: "新主控密码长度不能少于 8 个字符" });
       return;
     }
     if (newPw !== confirmPw) {
@@ -344,6 +369,7 @@ export function SettingsPane({
     try {
       await api.setMasterPassword(masterEnabled ? currentPw : null, newPw);
       setMasterEnabled(true);
+      window.dispatchEvent(new Event("shellx:master-changed"));
       setCurrentPw("");
       setNewPw("");
       setConfirmPw("");
@@ -360,8 +386,10 @@ export function SettingsPane({
       return;
     }
     try {
+      if (!await ask("取消后本机普通会话凭据将以明文保存，无法创建云备份。已上传的备份仍需原密码。是否继续？", { kind: "warning" })) return;
       await api.removeMasterPassword(currentPw);
       setMasterEnabled(false);
+      window.dispatchEvent(new Event("shellx:master-changed"));
       setCurrentPw("");
       setNewPw("");
       setConfirmPw("");
@@ -383,7 +411,7 @@ export function SettingsPane({
       if (!confirmed) return;
       setNotice(null);
       setInstallProgress("正在获取安装包");
-      await api.installUpdate(version, setInstallProgress);
+      await whenTransfersFinish("更新", promptForm, () => api.installUpdate(version, setInstallProgress));
     } catch (error) {
       setNotice({ kind: "err", text: String(error) });
     } finally {
@@ -629,6 +657,13 @@ export function SettingsPane({
               </div>
 
               <div className="settings-card">
+                <label className="settings-card-title" htmlFor="scrollback">终端历史缓存</label>
+                <select id="scrollback" value={settings.terminalScrollback} onChange={e => patchTerminalSettings({ terminalScrollback: Number(e.target.value) })}>
+                  {[2000, 5000, 10000, 30000, 50000].map(n => <option key={n} value={n}>{n} 行</option>)}
+                </select>
+              </div>
+
+              <div className="settings-card">
                 <div className="settings-card-left">
                   <div className="settings-card-icon">
                     <Terminal size={16} />
@@ -725,6 +760,10 @@ export function SettingsPane({
                   <div className="settings-shortcut-item">
                     <span>粘贴剪贴板</span>
                     <kbd>右键 / Ctrl + V</kbd>
+                  </div>
+                  <div className="settings-shortcut-item">
+                    <span>恢复最近关闭的标签</span>
+                    <kbd>Ctrl + Shift + T</kbd>
                   </div>
                   <div className="settings-shortcut-item">
                     <span>搜索终端历史输出</span>
@@ -824,6 +863,7 @@ export function SettingsPane({
                   placeholder={"例如：\nnode_modules\n.git\n*.pdb\n*.log"}
                   value={excludeRulesText}
                   onChange={(e) => updateExcludeRulesText(e.target.value)}
+                  onBlur={saveRules}
                 />
                 <div className="filter-presets">
                   {COMMON_EXCLUDE_PRESETS.map((preset) => (
@@ -895,6 +935,7 @@ export function SettingsPane({
                   placeholder={"例如：\n__pycache__\nnode_modules\n.git\n*.log"}
                   value={globalExcludeRulesText}
                   onChange={(e) => updateGlobalExcludeRulesText(e.target.value)}
+                  onBlur={saveRules}
                 />
                 <div className="filter-presets">
                   {COMMON_EXCLUDE_PRESETS.map((preset) => (
@@ -1009,7 +1050,7 @@ export function SettingsPane({
 
           {activeCategory === "security" && (
             <>
-              <h2 className="settings-section-title">主控密码</h2>
+              <h2 className="settings-section-title">安全与锁定</h2>
 
               <div className="settings-card">
                 <div className="settings-card-left">
@@ -1022,8 +1063,8 @@ export function SettingsPane({
                     </div>
                     <div className="settings-card-desc">
                       {masterEnabled
-                        ? "所有会话密码与私钥口令均使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密存储，启动时需输入解锁。"
-                        : "开启后将自动加密本地与云端备份的会话密码，并在应用启动时提供锁定保护。"}
+                        ? "启动或锁定后验证一次。已解锁时可直接连接、备份和恢复已配对的云备份。"
+                        : "本地连接可以不设置主控密码。创建云备份必须启用保护，整份备份都会加密。"}
                     </div>
                   </div>
                 </div>
@@ -1033,6 +1074,34 @@ export function SettingsPane({
                   </span>
                 </div>
               </div>
+
+              {masterEnabled && <>
+                <div className="settings-card">
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">锁定工作区 · Ctrl+Shift+L</div>
+                    <div className="settings-card-desc">隐藏工作区，保留已连接的终端和正在传输的文件。</div>
+                  </div>
+                  <button className="btn" onClick={() => void api.lockWorkspace()}>立即锁定</button>
+                </div>
+                {([["lockOnWindows", "Windows 锁屏时锁定"], ["lockOnHide", "关闭至托盘时锁定"]] as const).map(([name, label]) =>
+                  <div key={name} className="settings-card">
+                    <div className="settings-card-title">{label}</div>
+                    <ToggleSwitch label={label} checked={settings[name]} onChange={value => patchTerminalSettings({ [name]: value })} />
+                  </div>)}
+                <div className="settings-card">
+                  <label htmlFor="idle-lock" className="settings-card-title">主窗口闲置自动锁定</label>
+                  <select id="idle-lock" value={settings.idleLockMinutes} onChange={e => patchTerminalSettings({idleLockMinutes: Number(e.target.value)})}>
+                    {[0, 5, 15, 30, 60].map(n => <option key={n} value={n}>{n ? n + " 分钟" : "永不"}</option>)}
+                  </select>
+                </div>
+                <div className="settings-card">
+                  <div className="settings-card-info">
+                    <div className="settings-card-title">本机恢复密钥</div>
+                    <div className="settings-card-desc">忘记主控密码时用来重设密码。生成后请离线保管。</div>
+                  </div>
+                  <button className="btn" onClick={() => void createRecovery()}>生成恢复密钥</button>
+                </div>
+              </>}
 
               <div className="settings-card settings-card-stack">
                 <div className="settings-card-left">
@@ -1044,7 +1113,7 @@ export function SettingsPane({
                       {masterEnabled ? "修改或取消主控密码" : "设置主控密码"}
                     </div>
                     <div className="settings-card-desc">
-                      主控密码不会以明文落盘，请妥善保管；长度至少 6 位字符。
+                      至少 8 个字符，建议使用独立长口令。修改后请重新备份，并在其他设备上恢复最新版本。
                     </div>
                   </div>
                 </div>
@@ -1067,7 +1136,7 @@ export function SettingsPane({
                       type="password"
                       value={newPw}
                       onChange={(e) => setNewPw(e.target.value)}
-                      placeholder="至少 6 位字符"
+                      placeholder="至少 8 个字符"
                     />
                   </div>
                   <div className="form-field">

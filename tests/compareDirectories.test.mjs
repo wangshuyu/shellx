@@ -301,3 +301,25 @@ test("returning to a parent restores both listings until refresh or mutation", (
   cache.clear();
   assert.equal(cache.takeParent("local", "remote"), undefined);
 });
+
+test("concurrent digest reads share work only for matching files until an invalidation", async () => {
+  const cache = new ComparisonCache();
+  const entry = file("a");
+  let complete;
+  const old = cache.digest("left", entry, () => new Promise(resolve => { complete = resolve; }));
+  const unexpected = () => assert.fail("duplicate read");
+  assert.equal(cache.digest("left", entry, unexpected), old);
+  assert.equal(await cache.digest("right", entry, async () => "other side"), "other side");
+  assert.equal(await cache.digest("left", file("a", 3), async () => "changed"), "changed");
+  cache.invalidate(entry.path);
+  let finish;
+  const fresh = cache.digest("left", entry, () => new Promise(resolve => { finish = resolve; }));
+  complete("old");
+  await old;
+  assert.equal(cache.digest("left", entry, unexpected), fresh);
+  finish("fresh");
+  assert.equal(await fresh, "fresh");
+  assert.equal(await cache.digest("left", entry, async () => "later"), "later");
+  await assert.rejects(cache.digest("left", entry, async () => { throw Error("read failed"); }));
+  assert.equal(await cache.digest("left", entry, async () => "retry"), "retry");
+});

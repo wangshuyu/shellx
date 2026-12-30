@@ -25,7 +25,8 @@ export function BottomLogPanel({ height, onClose }: Props) {
     if (!silent) setLoading(true);
     try {
       const info = await api.getLogInfo(300);
-      setLogInfo(info);
+      setLogInfo(old => old && old.recentLines === info.recentLines && old.totalBytes === info.totalBytes &&
+        old.fileCount === info.fileCount && old.logDir === info.logDir ? old : info);
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -35,11 +36,22 @@ export function BottomLogPanel({ height, onClose }: Props) {
   }, []);
 
   useEffect(() => {
-    loadLogs(false);
-    const timer = window.setInterval(() => {
-      loadLogs(true);
-    }, 3000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const refresh = () => {
+      clearInterval(timer);
+      if (document.hidden || document.documentElement.dataset.locked) return;
+      void loadLogs(true);
+      timer = window.setInterval(() => void loadLogs(true), 3000);
+    };
+    const observer = new MutationObserver(refresh);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-locked"] });
+    document.addEventListener("visibilitychange", refresh);
+    refresh();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", refresh);
+      clearInterval(timer);
+    };
   }, [loadLogs]);
 
   useEffect(() => {

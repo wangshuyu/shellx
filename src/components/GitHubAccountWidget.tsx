@@ -11,6 +11,7 @@ import {
   LogOut,
   User,
 } from "lucide-react";
+import { promptForm } from "./Prompt";
 import { api } from "../api";
 import { compareBackup } from "../backupComparison";
 import type { DeviceCodeInfo, GitHubBackupCheck, GitHubStatus, GitHubRestoreResult } from "../types";
@@ -35,6 +36,13 @@ export function GitHubAccountWidget({
   onBackedUp,
   onRestored,
 }: Props) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const refresh = () => void api.masterPasswordStatus().then(s => setReady(s.enabled && s.unlocked && s.backupReady)).catch(() => setReady(false));
+    refresh();
+    window.addEventListener("shellx:master-changed", refresh);
+    return () => window.removeEventListener("shellx:master-changed", refresh);
+  }, []);
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<GitHubStatus>({ loggedIn: false });
   const [check, setCheck] = useState<GitHubBackupCheck | null>();
@@ -96,7 +104,7 @@ export function GitHubAccountWidget({
   }, [showHint]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || busy) return;
     setShowHint(false);
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
@@ -112,7 +120,7 @@ export function GitHubAccountWidget({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, busy]);
 
   const handleLogin = async () => {
     stopPolling();
@@ -203,10 +211,12 @@ export function GitHubAccountWidget({
     setNotice(null);
     setBusy(true);
     try {
+      if (!ready) throw Error("请先在安全与锁定中设置至少 8 个字符的主控密码。");
+      if (check?.legacyPlain && !await ask("旧备份可能包含明文凭据。覆盖后 Gist 历史版本仍可能保留明文，建议核对历史并更换已暴露的凭据。继续创建加密备份吗？", { kind: "warning" })) return;
       const res = await api.githubBackupSessions(customGroups, includeCommands ? readCommands() : undefined);
       markSynced(res.account, !res.sessionCount && !customGroups.length && !res.favoriteCount);
       onBackedUp();
-      setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话和 ${res.favoriteCount} 项收藏到私有 Gist` });
+      setNotice({ kind: "ok", text: `已备份 ${res.sessionCount} 个会话和 ${res.favoriteCount} 项收藏到Secret Gist` });
     } catch (err) {
       handleSyncError(err);
     } finally {
@@ -215,7 +225,7 @@ export function GitHubAccountWidget({
   };
 
   const handleRestore = async () => {
-    const confirmed = await ask("恢复将覆盖本机会话和文件夹。若备份包含收藏夹，也会覆盖本机收藏。确定继续吗？", {
+    const confirmed = await ask("恢复前会自动保存本机会话和设置的快照。恢复将覆盖本机会话和文件夹。若备份包含收藏夹，也会覆盖本机收藏。确定继续吗？", {
       title: "确认从云端恢复",
       kind: "warning",
       okLabel: "恢复",
@@ -226,7 +236,21 @@ export function GitHubAccountWidget({
     setNotice(null);
     setBusy(true);
     try {
-      const res = await api.githubRestoreSessions();
+      let res: GitHubRestoreResult;
+      try {
+        res = await api.githubRestoreSessions();
+      } catch (error) {
+        const prefix = "BACKUP_PASSWORD_REQUIRED:";
+        if (!String(error).startsWith(prefix)) throw error;
+        const revision = String(error).slice(prefix.length);
+        const form = await promptForm("解锁云端备份", <>
+          <p>输入备份时的主控密码。恢复新版备份会将这台电脑配对到同一主控密码，并替换本机原有的密码保护，旧的本机恢复密钥会失效。</p>
+          <input type="password" name="password" autoComplete="off" required aria-label="备份主控密码" />
+        </>, ["解锁并恢复"]);
+        if (!form) return;
+        res = await api.githubRestoreSessions(String(form.get("password")), revision);
+      }
+      window.dispatchEvent(new Event("shellx:master-changed"));
       onRestored(res);
       markSynced(res.account, !res.sessions.length && !res.customGroups.length && !res.favorites.length);
       if (res.commands && await ask("同时用云端的快捷命令覆盖本机命令吗？恢复后请先核对内容再执行。", {
@@ -350,12 +374,14 @@ export function GitHubAccountWidget({
                 )}
               </div>
 
+              {!ready && <div className="gh-details">新建备份需先在「安全与锁定」设置至少 8 个字符的主控密码。新电脑可直接恢复已加密的备份。</div>}
+              {check?.legacyPlain && <div className="gh-details">检测到旧版明文数据。覆盖 Gist 无法清除历史版本，请检查历史并更换相关凭据。</div>}
               <label className="gh-details">
                 <input type="checkbox" checked={includeCommands} onChange={e => setIncludeCommands(e.target.checked)} />
-                包含快捷命令（明文，请勿包含密码）
+                包含快捷命令（随备份加密）
               </label>
               <div className="gh-actions">
-                <button className="btn btn-primary gh-full-btn" disabled={checking || busy || loggingOut} onClick={handleBackup}>
+                <button className="btn btn-primary gh-full-btn" disabled={!ready || checking || busy || loggingOut} onClick={handleBackup}>
                   <CloudUpload size={14} />
                   {busy ? "同步中..." : "立即备份到云端"}
                 </button>
@@ -429,7 +455,7 @@ export function GitHubAccountWidget({
                   </button>
                   {showDetails && (
                     <div className="gh-details">
-                      登录可将当前会话配置与目录同步到你的私有 GitHub Gist，更换设备时一键恢复；启用主控密码时云端仍保留密文。
+                      整份备份经主控密码加密后保存到 GitHub Secret Gist。新设备首次恢复只需输入备份时的主控密码。
                     </div>
                   )}
                   <button

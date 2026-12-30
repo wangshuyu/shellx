@@ -28,8 +28,11 @@ export function highlightOutput(term: Terminal) {
   };
   const decorations: IDisposable[] = [];
   let frame = 0;
+  let lastDraw = -Infinity;
+  let timer: number | undefined;
   function draw() {
     frame = 0;
+    lastDraw = performance.now();
     decorations.splice(0).forEach((d) => d.dispose());
     const buffer = term.buffer.active;
     if (buffer.type !== "normal") return;
@@ -37,12 +40,13 @@ export function highlightOutput(term: Terminal) {
       const line = buffer.getLine(y);
       if (!line) continue;
       const text = line.translateToString(true);
+      let x = 0, i = 0;
       for (const m of text.matchAll(/\b(ERROR|FATAL|EXCEPTION|WARN(?:ING)?|SUCCESS|INFO)\b/gi)) {
-        let x = 0;
-        for (let i = 0; i < m.index! && x < line.length; ) {
+        while (i < m.index! && x < line.length) {
           const cell = line.getCell(x++);
           if (cell?.getWidth()) i += cell.getChars().length || 1;
         }
+        while (x < line.length && line.getCell(x)?.getWidth() === 0) x++;
         const marker = term.registerMarker(y - buffer.baseY - buffer.cursorY);
         if (!marker) continue;
         decorations.push(marker);
@@ -56,11 +60,15 @@ export function highlightOutput(term: Terminal) {
     }
   }
   const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(draw);
+    if (frame || timer !== undefined) return;
+    const delay = 75 - (performance.now() - lastDraw);
+    if (delay <= 0) frame = requestAnimationFrame(draw);
+    else timer = window.setTimeout(() => { timer = undefined; frame = requestAnimationFrame(draw); }, delay);
   };
   const listeners = [term.onWriteParsed(schedule), term.onScroll(schedule), term.onResize(schedule)];
   schedule();
   return () => {
+    clearTimeout(timer);
     cancelAnimationFrame(frame);
     [...listeners, ...decorations].forEach((d) => d.dispose());
   };

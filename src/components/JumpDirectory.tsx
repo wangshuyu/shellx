@@ -6,7 +6,7 @@ import type { SessionConfig } from "../types";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useMemo, useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { loadAuthorizationTree, searchJumpAssets, type Asset, type Branch, type TreePage } from "../jumpTree";
 type Account = { id?: string; username?: string; alias?: string; name?: string };
@@ -14,6 +14,7 @@ export type JumpSession = Asset & { protocol: string; account: string; accountId
 
 export type Gateway = {
   favoriteAssetKey?: string;
+  reopenAsset?: { key: string };
   deferred?: boolean; apiId?: string; web?: boolean;
   config: SessionConfig; profile: string; origin: string; temporary: boolean; test: boolean;
 };
@@ -88,7 +89,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
             next = await loadAuthorizationTree(data.assets, tree => {
               if (seq !== request.current) throw Error("目录请求已取消");
               return invoke<TreePage>(apiId ? "jump_directory" : "jump_assets", {origin,apiId,tree});
-            });
+            }, apiId ? 3 : 1);
           } catch {
             if (seq === request.current) setMessage("授权树暂不可用，已显示全部资产");
           }
@@ -103,7 +104,7 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
         if (key) {
           requestedFavorite.current = undefined;
           const target = data.assets.find(a => favoriteKey(a) === key);
-          if (!target) return setMessage("当前授权目录中未找到该收藏资产");
+          if (!target) return setMessage("当前授权目录中未找到该资产");
           return load(target, false, !target.windows);
         }
         if (manual) setRefreshStatus(`已刷新 · 共 ${data.assets.length} 项资产`);
@@ -201,6 +202,10 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
   }, [profile]);
 
   useEffect(() => {
+    if (gateway?.reopenAsset) requestedFavorite.current = gateway.reopenAsset.key;
+  }, [gateway?.reopenAsset]);
+
+  useEffect(() => {
     if (!config || (!web && !apiId)) return;
     if (apiId && pending.current) {
       const timer = setTimeout(() => {
@@ -223,19 +228,22 @@ export function useJumpDirectory(jump: JumpControls | undefined, keyword: string
       timer = setTimeout(() => void load(), 450);
     });
     return () => { request.current++; clearTimeout(timer); void stop.then(fn => fn()); };
-  }, [profile, apiId, web]);
+  }, [profile, apiId, web, gateway?.reopenAsset]);
 
-  const query = keyword.trim().toLowerCase();
+  const query = useDeferredValue(keyword).trim().toLowerCase();
   const matches = (value:string) => value.toLowerCase().includes(query);
   const showAll = !query || (config && [config.host, config.name, config.group].some(matches));
-  const filtered = showAll ? assets : searchJumpAssets(assets, tree, query);
+  const filtered = useMemo(() => showAll ? assets : searchJumpAssets(assets, tree, query), [assets, tree, query, showAll]);
   const favoriteKey = (a: Asset) => "asset:" + jumpAssetKey(config?.id || "", a);
   const canFavorite = config?.id && !gateway?.test;
-  const live = new Map<string,Asset>();
-  if (canFavorite) for (const asset of assets) {
-    const key = favoriteKey(asset);
-    if (favorites.has(key)) live.set(key, asset);
-  }
+  const live = useMemo(() => {
+    const found = new Map<string, Asset>();
+    if (canFavorite && favorites.size) for (const asset of assets) {
+      const key = favoriteKey(asset);
+      if (favorites.has(key)) found.set(key, asset);
+    }
+    return found;
+  }, [assets, config?.id, canFavorite, favorites]);
   useEffect(() => {
     const names = favoriteNames(favorites, saved.names, live);
     if (Object.keys(names).length !== Object.keys(saved.names).length ||

@@ -36,6 +36,10 @@ fn default_terminal_theme() -> String {
     "xshell-dark".to_string()
 }
 
+fn default_scrollback() -> u32 {
+    10000
+}
+
 fn default_terminal_font_size() -> u32 {
     14
 }
@@ -99,6 +103,8 @@ pub struct AppSettings {
     pub terminal_theme: String,
     #[serde(default = "default_terminal_font_size")]
     pub terminal_font_size: u32,
+    #[serde(default = "default_scrollback")]
+    pub terminal_scrollback: u32,
     #[serde(default = "default_terminal_line_height")]
     pub terminal_line_height: f64,
     #[serde(default = "default_terminal_cursor_style")]
@@ -107,6 +113,12 @@ pub struct AppSettings {
     pub terminal_copy_on_select: bool,
     #[serde(default)]
     pub terminal_right_click_paste: bool,
+    #[serde(default = "default_true")]
+    pub lock_on_windows: bool,
+    #[serde(default)]
+    pub lock_on_hide: bool,
+    #[serde(default)]
+    pub idle_lock_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -136,10 +148,14 @@ impl Default for AppSettings {
             groups_updated_at: 0,
             terminal_theme: default_terminal_theme(),
             terminal_font_size: default_terminal_font_size(),
+            terminal_scrollback: default_scrollback(),
             terminal_line_height: default_terminal_line_height(),
             terminal_cursor_style: default_terminal_cursor_style(),
             terminal_copy_on_select: true,
             terminal_right_click_paste: false,
+            lock_on_windows: true,
+            lock_on_hide: false,
+            idle_lock_minutes: 0,
         }
     }
 }
@@ -156,7 +172,16 @@ pub struct UpdateCheckResult {
     pub checked_at: u64,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CONFIG: PathBuf;
+}
+
 pub fn app_config_dir() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Ok(dir) = TEST_CONFIG.try_with(Clone::clone) {
+        return Ok(dir);
+    }
     let base = dirs::config_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| "无法定位用户配置目录".to_string())?;
@@ -187,9 +212,9 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
     let path = settings_file_path()?;
-    let text = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("序列化设置失败: {e}"))?;
-    fs::write(path, text).map_err(|e| format!("保存设置失败: {e}"))?;
+    let text =
+        serde_json::to_string_pretty(settings).map_err(|e| format!("序列化设置失败: {e}"))?;
+    crate::restore::write_json::<AppSettings>(&path, text.as_bytes())?;
     crate::logger::set_enabled(settings.log_enabled);
     Ok(())
 }
@@ -205,6 +230,7 @@ fn normalize_settings(settings: &mut AppSettings) {
     };
     settings.transfer_panel_height = settings.transfer_panel_height.clamp(80, 480);
     settings.sidebar_width = settings.sidebar_width.clamp(180, 520);
+    settings.terminal_scrollback = settings.terminal_scrollback.clamp(1000, 50000);
     settings.terminal_font_size = settings.terminal_font_size.clamp(10, 28);
     settings.terminal_line_height = if settings.terminal_line_height.is_finite() {
         (settings.terminal_line_height.clamp(1.0, 1.6) * 100.0).round() / 100.0
@@ -226,6 +252,7 @@ pub fn get_app_settings() -> AppSettings {
 
 #[tauri::command]
 pub fn save_app_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
+    let _guard = crate::restore::lock()?;
     normalize_settings(&mut settings);
     save_settings_to_disk(&settings)?;
     crate::logger::cleanup_old_logs(settings.log_retention_days);
@@ -234,8 +261,10 @@ pub fn save_app_settings(mut settings: AppSettings) -> Result<AppSettings, Strin
 
 #[tauri::command]
 pub fn patch_app_settings(patch: serde_json::Value) -> Result<AppSettings, String> {
-    let mut base = serde_json::to_value(load_settings())
-        .map_err(|e| format!("序列化当前设置失败: {e}"))?;
+    let _guard = crate::restore::lock()?;
+    let prior = load_settings();
+    let retention = prior.log_retention_days;
+    let mut base = serde_json::to_value(prior).map_err(|e| format!("序列化当前设置失败: {e}"))?;
     if let (Some(base_obj), Some(patch_obj)) = (base.as_object_mut(), patch.as_object()) {
         for (k, v) in patch_obj {
             base_obj.insert(k.clone(), v.clone());
@@ -245,7 +274,9 @@ pub fn patch_app_settings(patch: serde_json::Value) -> Result<AppSettings, Strin
         serde_json::from_value(base).map_err(|e| format!("合并设置失败: {e}"))?;
     normalize_settings(&mut merged);
     save_settings_to_disk(&merged)?;
-    crate::logger::cleanup_old_logs(merged.log_retention_days);
+    if merged.log_retention_days != retention {
+        crate::logger::cleanup_old_logs(merged.log_retention_days);
+    }
     Ok(merged)
 }
 
@@ -372,6 +403,7 @@ pub async fn check_for_updates(
     result.can_install = result.has_update
         && cfg!(all(windows, target_arch = "x86_64"))
         && matches!(url.trim(), "" | RELEASE_API);
+    let _guard = crate::restore::lock()?;
     let mut settings = load_settings();
     settings.last_update_check = result.checked_at;
     save_settings_to_disk(&settings)?;

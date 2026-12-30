@@ -14,6 +14,8 @@ debug = 0
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+argon2 = "0.6"
+zeroize = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
@@ -36,7 +38,7 @@ chrono = "0.4"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography", "Win32_Foundation"] }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

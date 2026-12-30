@@ -1,0 +1,9 @@
+.host-tab .icon-btn { width: 18px; height: 18px; flex-shrink: 0; }
+.host-tab small { flex-shrink: 0; color: var(--warning); }
+.tab-bar > .icon-btn { flex-shrink: 0; }
+.tab-bar .recent-tabs { margin-left: auto; position: sticky; right: 0; background: var(--bg-root); }
+.tab-bar .recent-tabs:not(:disabled):hover { background: var(--bg-hover); }
+.tab-bar .recent-tabs:disabled { opacity: .4; cursor: default; }
+.ctx-menu.tab-actions { max-height: min(420px, 78vh); overflow-y: auto; }
+.tab-actions .ctx-item span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.recent-heading { display: flex; justify-content: space-between; padding: 7px 10px; font-size: 12px; color: var(--text-muted); }

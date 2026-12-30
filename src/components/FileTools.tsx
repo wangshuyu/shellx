@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { scanDirectory, type ScanResult } from "../directoryScan";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { FileEntry, DirListing } from "../types";
 import { permissionBits, type Kind } from "../transferJobs";
@@ -87,4 +88,65 @@ export async function changePermissions(tab: string, ftp: boolean, entries: File
   )
     return;
   for (const path of [...paths].reverse()) await api.remoteChmod(tab, path, mode, ftp);
+}
+
+
+export function DirectorySearch({ path, list, concurrency, onClose }: {
+  path: string; list: (path: string) => Promise<DirListing>; concurrency: number; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const current = useRef<AbortController | null>(null);
+  const [result, setResult] = useState<ScanResult>();
+  const [status, setStatus] = useState("");
+  const [running, setRunning] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => current.current?.abort();
+  }, []);
+
+  async function scan(query: string) {
+    if (current.current) return;
+    const controller = new AbortController();
+    current.current = controller;
+    setRunning(true);
+    setResult(undefined);
+    setStatus("正在扫描…");
+    try {
+      await scanDirectory(path, query, list, concurrency, controller.signal, setResult);
+      if (!controller.signal.aborted) setStatus("扫描完成");
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(String(error));
+    } finally {
+      if (current.current === controller) {
+        current.current = null;
+        setRunning(false);
+      }
+    }
+  }
+  return <dialog className="sx-dialog" ref={dialog} onClose={onClose}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      void scan(String(new FormData(event.currentTarget).get("keyword") ?? ""));
+    }}>
+      <strong>递归搜索与统计</strong>
+      <section>
+        <small>{path}</small>
+        <input name="keyword" aria-label="名称关键词" placeholder="输入文件或文件夹名称，留空仅统计" disabled={running} />
+        <div role="status">{status}</div>
+        {result && <>
+          <div>共 {result.directories} 个文件夹 · {result.files} 个文件 · {result.bytes.toLocaleString()} 字节</div>
+          {result.skipped > 0 && <div>有 {result.skipped} 个目录未能读取，统计不完整</div>}
+          {result.matches > 0 && <pre style={{ userSelect: "text" }}>{result.paths.join("\n")}</pre>}
+          <small>匹配 {result.matches} 项{result.matches > result.paths.length && "，仅显示前 500 项"}</small>
+        </>}
+      </section>
+      <footer>
+        <button className="btn" type="button" onClick={() => dialog.current?.close()}>关闭</button>
+        {running ? <button className="btn" type="button" onClick={() => {
+          current.current?.abort();
+          setStatus("已停止，统计不完整");
+        }}>停止</button> : <button className="btn btn-primary">开始扫描</button>}
+      </footer>
+    </form>
+  </dialog>;
 }

@@ -42,6 +42,7 @@ export interface OpenTab {
   sftpActivated: boolean;
   connectSeq: number;
   split?: ShellSplitPane;
+  splitView?: boolean;
 }
 
 export interface FileEntry {
@@ -94,10 +95,14 @@ export interface AppSettings {
   groupsUpdatedAt?: number;
   terminalTheme: string;
   terminalFontSize: number;
+  terminalScrollback: number;
   terminalLineHeight: number;
   terminalCursorStyle: "block" | "underline" | "bar";
   terminalCopyOnSelect: boolean;
   terminalRightClickPaste: boolean;
+  lockOnWindows: boolean;
+  lockOnHide: boolean;
+  idleLockMinutes: number;
 }
 
 export interface LogInfo {
@@ -110,6 +115,7 @@ export interface LogInfo {
 export interface MasterPasswordStatus {
   enabled: boolean;
   unlocked: boolean;
+  backupReady: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -151,6 +157,7 @@ export interface GitHubBackupCheck {
   localAt: number | null;
   localEmpty: boolean;
   identical: boolean;
+  legacyPlain?: boolean;
 }
 
 export interface GitHubBackupResult {

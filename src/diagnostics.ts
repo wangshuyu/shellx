@@ -54,7 +54,7 @@ let sequence = 0;
 export async function invoke<T>(command: string, args?: Record<string, unknown>, background = false): Promise<T> {
   if (command === "get_log_info" || command === "clear_logs") return rawInvoke<T>(command, args);
   const started = performance.now();
-  const silent = background || quiet.has(command) || args?.preserveCwd === true;
+  const silent = background || !!args?.batch || quiet.has(command) || args?.preserveCwd === true;
   const action = command === "transfer_control" && typeof args?.action === "string" &&
     ["pause", "run", "cancel", "remove", "reset"].includes(args.action) ? "." + args.action : "";
   const job = typeof args?.transferId === "string" && /^job-[a-f0-9-]{36}$/.test(args.transferId)

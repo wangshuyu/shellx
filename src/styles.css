@@ -3030,3 +3030,9 @@ select:focus {
   font-size: 11.5px;
   color: var(--text-muted);
 }
+
+.transfer-table tr { height: 32px; }
+.transfer-table td:not(.transfer-spacer) { padding-block: 3px; }
+.transfer-table .transfer-remove { vertical-align: middle; }
+.transfer-table td.transfer-spacer { padding: 0; border: 0; }
+.transfer-table-wrap { overflow-anchor: none; }

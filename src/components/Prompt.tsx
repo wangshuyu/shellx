@@ -14,7 +14,10 @@ export function promptForm(
     dialog.className = "sx-dialog";
     document.body.append(dialog);
     const root = createRoot(dialog);
-    const abort = () => dialog.close();
+    const abort = () => {
+      if (dialog.open) dialog.close();
+      else dialog.dispatchEvent(new Event("close"));
+    };
     let result: FormData | null = null;
     dialog.onclose = () => {
       signal?.removeEventListener("abort", abort);
@@ -48,8 +51,13 @@ export function promptForm(
         </form>,
       ),
     );
-    dialog.showModal();
-    dialog.querySelector<HTMLElement>("input:not([type=checkbox],[type=radio]),textarea,select")?.focus();
+    const show = () => {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>("input:not([type=checkbox],[type=radio]),textarea,select")?.focus();
+    };
+    if (document.documentElement.dataset.locked) {
+      window.addEventListener("shellx:unlocked", show, { once: true, signal });
+    } else show();
     signal?.addEventListener("abort", abort, { once: true });
   });
 }

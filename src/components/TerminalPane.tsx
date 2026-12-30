@@ -1,7 +1,7 @@
+import { terminalOutput } from "../terminalOutput";
 import { reuseNoticeFilter } from "../jumpDirect";
 import { QuickCommandMenu, pasteSafe, highlightOutput } from "./TerminalTools";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -26,6 +26,7 @@ interface Props {
 }
 
 interface TermPrefs {
+  scrollback: number;
   themeId: string;
   fontSize: number;
   lineHeight: number;
@@ -35,6 +36,7 @@ interface TermPrefs {
 }
 
 const DEFAULT_PREFS: TermPrefs = {
+  scrollback: 10000,
   themeId: "xshell-dark",
   fontSize: 14,
   lineHeight: 1.12,
@@ -45,6 +47,7 @@ const DEFAULT_PREFS: TermPrefs = {
 
 function prefsFromSettings(cfg: AppSettings): TermPrefs {
   return {
+    scrollback: cfg.terminalScrollback || DEFAULT_PREFS.scrollback,
     themeId: cfg.terminalTheme || DEFAULT_PREFS.themeId,
     fontSize: cfg.terminalFontSize || DEFAULT_PREFS.fontSize,
     lineHeight: cfg.terminalLineHeight || DEFAULT_PREFS.lineHeight,
@@ -54,14 +57,6 @@ function prefsFromSettings(cfg: AppSettings): TermPrefs {
   };
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
 
 export function TerminalPane({
   tabId,
@@ -79,6 +74,9 @@ export function TerminalPane({
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const loginFilter = useRef<ReturnType<typeof reuseNoticeFilter> | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const flushOutput = useRef<(() => void) | undefined>(undefined);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
@@ -135,6 +133,7 @@ export function TerminalPane({
       const cfg = (e as CustomEvent<AppSettings>).detail;
       if (!cfg) return;
       const next = prefsFromSettings(cfg);
+      if ((Object.keys(next) as (keyof TermPrefs)[]).every(k => next[k] === prefsRef.current[k])) return;
       prefsRef.current = next;
       setPrefs(next);
     };
@@ -152,13 +151,15 @@ export function TerminalPane({
     const fit = fitRef.current;
     if (!term) return;
     const preset = getTerminalTheme(prefs.themeId);
+    const { cols, rows } = term;
+    if (term.options.scrollback !== prefs.scrollback) term.options.scrollback = prefs.scrollback;
     term.options.theme = preset.theme;
     term.options.fontSize = prefs.fontSize;
     term.options.lineHeight = prefs.lineHeight;
     term.options.cursorStyle = prefs.cursorStyle;
     if (fit && containerRef.current?.offsetWidth && containerRef.current?.offsetHeight) {
       fit.fit();
-      api.sshResize(tabId, term.cols, term.rows).catch(() => {});
+      if (cols !== term.cols || rows !== term.rows) api.sshResize(tabId, term.cols, term.rows).catch(() => {});
     }
   }, [prefs, tabId]);
 
@@ -181,7 +182,7 @@ export function TerminalPane({
       fontWeightBold: "600",
       fontFamily: TERMINAL_FONT_FAMILY,
       theme: preset.theme,
-      scrollback: 10000,
+      scrollback: initial.scrollback,
       smoothScrollDuration: 80,
       rightClickSelectsWord: false,
       allowProposedApi: true,
@@ -219,6 +220,8 @@ export function TerminalPane({
 
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      // Leave workspace shortcuts to App instead of sending them to the server.
+      if (e.key === "F5" || (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^[123obl]$/i.test(e.key))) return false;
       const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
       if (!ctrl) return true;
 
@@ -312,35 +315,20 @@ export function TerminalPane({
       api.sshWrite(tabId, data).catch(() => {});
     });
 
+    let resizeFrame = 0;
     const observer = new ResizeObserver(() => {
-      if (!el.offsetWidth || !el.offsetHeight) return;
-      fit.fit();
-      api.sshResize(tabId, term.cols, term.rows).catch(() => {});
+      if (resizeFrame || !el.offsetWidth || !el.offsetHeight) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        if (!el.offsetWidth || !el.offsetHeight) return;
+        const { cols, rows } = term;
+        fit.fit();
+        if (cols !== term.cols || rows !== term.rows) {
+          api.sshResize(tabId, term.cols, term.rows).catch(() => {});
+        }
+      });
     });
     observer.observe(el);
-
-    let unlistenOut: (() => void) | undefined;
-    let unlistenClosed: (() => void) | undefined;
-
-    listen<{ tabId: string; data: string }>("ssh:output", (event) => {
-      if (event.payload.tabId !== tabId) return;
-      const bytes = base64ToBytes(event.payload.data);
-      const output = loginFilter.current?.push(bytes) ?? bytes;
-      if (output.length) term.write(output);
-    }).then((fn) => {
-      if(termRef.current===term) unlistenOut = fn;else fn();
-    });
-
-    listen<{ tabId: string; reason: string }>("ssh:shell_closed", (event) => {
-      if (event.payload.tabId !== tabId) return;
-      const tail = loginFilter.current?.flush();
-      if (tail?.length) term.write(tail);
-      setReconnecting(false);
-      if(!event.payload.reason.includes("SFTP 仍可用"))onStatusChange("disconnected",event.payload.reason);
-      term.writeln(`\r\n\x1b[33m[${event.payload.reason}]\x1b[0m`);
-    }).then((fn) => {
-      if(termRef.current===term) unlistenClosed = fn;else fn();
-    });
 
     return () => {
       el.removeEventListener("paste",onPaste,true);
@@ -349,8 +337,7 @@ export function TerminalPane({
       el.removeEventListener("wheel", onWheel);
       observer.disconnect();
       dataDispose.dispose();
-      unlistenOut?.();
-      unlistenClosed?.();
+      cancelAnimationFrame(resizeFrame);
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -359,19 +346,6 @@ export function TerminalPane({
   }, [tabId, persistFontSize, showToast, prefsReady]);
 
   const [reconnecting, setReconnecting] = useState(false);
-  useEffect(() => {
-    const subscriptions = [
-      listen<string>("ssh:reconnecting", ({ payload }) => {
-        if (payload !== tabId) return;
-        loginFilter.current = session.jumpDirect ? reuseNoticeFilter() : null;
-        setReconnecting(true);
-      }),
-      listen<string>("ssh:reconnected", ({ payload }) => {
-        if (payload === tabId) setReconnecting(false);
-      }),
-    ];
-    return () => subscriptions.forEach((p) => void p.then((stop) => stop()));
-  }, [tabId, session.jumpDirect]);
   const [highlight, setHighlight] = useState(false);
   useEffect(() => {
     if (prefsReady && visible && highlight && termRef.current) return highlightOutput(termRef.current);
@@ -395,15 +369,34 @@ export function TerminalPane({
     const cols = term?.cols || 100;
     const rows = term?.rows || 30;
 
-    Promise.resolve().then(()=>cancelled?undefined:api.sshConnect(tabId,session,cols,rows))
+    let ended = false;
+    const stream = terminalOutput((bytes, done) => {
+      const output = loginFilter.current?.push(bytes) ?? bytes;
+      if (term && output.length) term.write(output, done);
+      else done();
+    }, () => visibleRef.current && !document.hidden && !document.documentElement.dataset.locked, reason => {
+      const tail = loginFilter.current?.flush();
+      if (tail?.length) term?.write(tail);
+      setReconnecting(false);
+      if (!reason.includes("SFTP 仍可用")) {
+        ended = true;
+        onStatusChange("disconnected", reason);
+      }
+      term?.writeln(`\r\n\x1b[33m[${reason}]\x1b[0m`);
+    }, active => {
+      if (active) loginFilter.current = session.jumpDirect ? reuseNoticeFilter() : null;
+      setReconnecting(active);
+    });
+    flushOutput.current = stream.flush;
+    Promise.resolve().then(() => cancelled ? undefined : api.sshConnect(tabId, session, cols, rows, stream.receive))
       .then(() => {
-        if (cancelled) return;
+        if (cancelled || ended) return;
         // Resize events during authentication can precede backend registration.
         if (term && (term.cols !== cols || term.rows !== rows)) {
           api.sshResize(tabId, term.cols, term.rows).catch(() => {});
         }
         onStatusChange("connected");
-        termRef.current?.focus();
+        if (visibleRef.current) termRef.current?.focus();
       })
       .catch((err) => {
         if (cancelled) return;
@@ -414,12 +407,15 @@ export function TerminalPane({
 
     return () => {
       cancelled = true;
+      stream.dispose();
+      flushOutput.current = undefined;
     };
   }, [tabId, connectSeq, prefsReady]);
 
   // Re-fit & focus whenever switching back from SFTP to Shell
   useEffect(() => {
     if (!visible || !prefsReady) return;
+    flushOutput.current?.();
     const id = requestAnimationFrame(() => {
       if (!fitRef.current || !termRef.current) return;
       fitRef.current.fit();

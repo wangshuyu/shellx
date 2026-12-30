@@ -1,7 +1,7 @@
 use crate::mtime;
 use crate::sftp::{resume_offset, sanitize_windows_filename, DirListing, FileEntry};
 use crate::store::SessionConfig;
-use crate::transfer::{paused, Progress, Transfer, PREFIX_ERROR};
+use crate::transfer::{blocking_checkpoint as checkpoint, Progress, Transfer, PREFIX_ERROR};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -14,6 +14,7 @@ use tauri::{AppHandle, State};
 
 #[derive(Default)]
 pub struct FtpState {
+    pending: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
     pub connections: Arc<Mutex<HashMap<String, Arc<Mutex<FtpStream>>>>>,
 }
 
@@ -41,11 +42,60 @@ pub async fn ftp_connect(
     tab_id: String,
     config: SessionConfig,
 ) -> Result<(), String> {
-    let connections = state.connections.clone();
-    tokio::task::spawn_blocking(move || {
+    let generation = uuid::Uuid::new_v4();
+    state
+        .pending
+        .lock()
+        .map_err(|_| "FTP 状态锁异常")?
+        .insert(tab_id.clone(), generation);
+    let result = tokio::task::spawn_blocking(move || {
         let addr = format!("{}:{}", config.host.trim(), config.port);
-        let mut stream =
-            FtpStream::connect(&addr).map_err(|e| format!("FTP 连接失败 ({addr}): {e}"))?;
+        use std::net::ToSocketAddrs;
+        let addresses = (config.host.trim(), config.port)
+            .to_socket_addrs()
+            .map_err(|e| format!("FTP 地址解析失败 ({addr}): {e}"))?;
+        let limit = std::time::Duration::from_secs(15);
+        let start = std::time::Instant::now();
+        let mut result = Err(format!("FTP 地址不可用: {addr}"));
+        for address in addresses {
+            let remaining = limit.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            result = std::net::TcpStream::connect_timeout(&address, remaining)
+                .map_err(|e| format!("FTP 连接失败 ({addr}): {e}"));
+            if result.is_ok() {
+                break;
+            }
+        }
+        let socket = result?;
+        // suppaftp reads the server greeting before returning the stream.
+        let timeout = std::time::Duration::from_secs(60);
+        socket
+            .set_read_timeout(Some(limit))
+            .map_err(|e| e.to_string())?;
+        socket
+            .set_write_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+        let mut stream = FtpStream::connect_with_stream(socket)
+            .map_err(|e| format!("FTP 连接失败 ({addr}): {e}"))?;
+        stream
+            .get_ref()
+            .set_read_timeout(Some(timeout))
+            .map_err(|e| e.to_string())?;
+        stream = stream.passive_stream_builder(move |addr| {
+            use suppaftp::FtpError::ConnectionError;
+            let socket =
+                std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(15))
+                    .map_err(ConnectionError)?;
+            socket
+                .set_read_timeout(Some(timeout))
+                .map_err(ConnectionError)?;
+            socket
+                .set_write_timeout(Some(timeout))
+                .map_err(ConnectionError)?;
+            Ok(socket)
+        });
         let password = config.password.as_deref().unwrap_or("");
         stream
             .login(config.username.trim(), password)
@@ -54,35 +104,51 @@ pub async fn ftp_connect(
             .transfer_type(FileType::Binary)
             .map_err(|e| e.to_string())?;
 
-        let mut map = connections
-            .lock()
-            .map_err(|_| "FTP 状态锁异常".to_string())?;
-        if let Some(old) = map.insert(tab_id, Arc::new(Mutex::new(stream))) {
-            if let Ok(mut s) = old.lock() {
-                let _ = s.quit();
-            }
-        }
-        Ok(())
+        Ok::<_, String>(stream)
     })
-    .await
-    .map_err(|e| format!("FTP 任务异常: {e}"))?
+    .await;
+    let old = {
+        let mut pending = state.pending.lock().map_err(|_| "FTP 状态锁异常")?;
+        if pending.get(&tab_id) != Some(&generation) {
+            return Err("FTP 连接已取消".into());
+        }
+        pending.remove(&tab_id);
+        let stream = result.map_err(|e| format!("FTP 任务异常: {e}"))??;
+        state
+            .connections
+            .lock()
+            .map_err(|_| "FTP 状态锁异常")?
+            .insert(tab_id, Arc::new(Mutex::new(stream)))
+    };
+    if let Some(old) = old {
+        close_ftp(old);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn ftp_disconnect(state: State<'_, FtpState>, tab_id: String) -> Result<(), String> {
-    let connections = state.connections.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Ok(mut map) = connections.lock() {
-            if let Some(conn) = map.remove(&tab_id) {
-                if let Ok(mut s) = conn.lock() {
-                    let _ = s.quit();
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("FTP 断开异常: {e}"))?;
+    let mut pending = state.pending.lock().map_err(|_| "FTP 状态锁异常")?;
+    pending.remove(&tab_id);
+    let old = state
+        .connections
+        .lock()
+        .map_err(|_| "FTP 状态锁异常")?
+        .remove(&tab_id);
+    drop(pending);
+    if let Some(old) = old {
+        close_ftp(old);
+    }
     Ok(())
+}
+
+fn close_ftp(conn: Arc<Mutex<FtpStream>>) {
+    // QUIT may block on the network. Never hold the map lock while waiting.
+    tokio::task::spawn_blocking(move || {
+        if let Ok(mut stream) = conn.lock() {
+            let _ = stream.quit();
+        }
+    });
 }
 
 #[tauri::command]
@@ -144,16 +210,78 @@ pub async fn ftp_list(
             });
         }
 
-        entries.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        crate::sftp::sort_entries(&mut entries);
 
         Ok(DirListing { path: cwd, entries })
     })
     .await
     .map_err(|e| format!("FTP 列表任务异常: {e}"))?
+}
+
+// Use LIST for both initial and final timestamps. MDTM can have different
+// precision and timezone. SIZE distinguishes a file from a directory listing.
+fn listed_file(lines: &[String], path: &str, size: usize) -> Option<(u64, u64)> {
+    let [line] = lines else {
+        return None;
+    };
+    let file = FtpFile::try_from(line.as_str()).ok()?;
+    let name = path.rsplit('/').next()?;
+    if !file.is_file() || (file.name() != name && file.name() != path) || file.size() != size {
+        return None;
+    }
+    Some((
+        size as u64,
+        file.modified().duration_since(UNIX_EPOCH).ok()?.as_secs(),
+    ))
+}
+
+pub async fn transfer_stat(
+    state: State<'_, FtpState>,
+    tab_id: String,
+    path: String,
+) -> Result<(u64, u64), String> {
+    if !path.starts_with('/') || path.contains(['\r', '\n', '\0']) {
+        return Err("FTP 目标路径无效".into());
+    }
+    if !path.contains(['*', '?', '[', ']']) {
+        let conn = get_ftp(&state, &tab_id)?;
+        let target = path.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let mut stream = conn.lock().ok()?;
+            let size = stream.size(&target).ok()?;
+            listed_file(&stream.list(Some(&target)).ok()?, &target, size)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some(metadata) = result {
+            return Ok(metadata);
+        }
+    }
+    // Some FTP servers only implement LIST for directories.
+    let parent = &path[..=path.rfind('/').ok_or("FTP 目标路径无效")?];
+    let listing = ftp_list(state, tab_id, parent.into(), Some(true)).await?;
+    listing
+        .entries
+        .into_iter()
+        .find(|e| !e.is_dir && e.path == path)
+        .map(|e| (e.size, e.modified))
+        .ok_or_else(|| "FTP 目标文件已变化".into())
+}
+
+#[test]
+fn targeted_list_requires_one_matching_regular_file() {
+    let line = "-rw-r--r-- 1 user group 1234 Nov 5 2018 example.txt".to_string();
+    let lines = std::slice::from_ref(&line);
+    assert!(listed_file(lines, "/dir/example.txt", 1234).is_some());
+    assert!(listed_file(lines, "/dir/example.txt", 5).is_none());
+    assert!(listed_file(lines, "/dir/other.txt", 1234).is_none());
+    assert!(listed_file(&[line.clone(), line], "/dir/example.txt", 1234).is_none());
+    assert!(listed_file(
+        &["drwxr-xr-x 1 user group 1234 Nov 5 2018 example.txt".into()],
+        "/dir/example.txt",
+        1234
+    )
+    .is_none());
 }
 
 #[tauri::command]
@@ -213,13 +341,6 @@ pub async fn ftp_delete(
     })
     .await
     .map_err(|e| format!("FTP 任务异常: {e}"))?
-}
-
-fn checkpoint(tab: &Transfer) -> Result<(), String> {
-    while paused(tab)? {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    Ok(())
 }
 
 fn check_prefix(

@@ -37,3 +37,30 @@ export function alignFileRows(left: FileEntry[], right: FileEntry[], sort: SortS
     right: rightByName.get(name),
   }));
 }
+
+const rowIndices = new WeakMap<FileEntry[], Map<string, number>>();
+
+export function rowIndex(entries: FileEntry[], path: string): number {
+  let index = rowIndices.get(entries);
+  if (!index) {
+    index = new Map();
+    entries.forEach((file, i) => index!.set(file.path, i));
+    rowIndices.set(entries, index);
+  }
+  return index.get(path) ?? -1;
+}
+
+export function selectedRows(entries: FileEntry[], selected: Set<string>) {
+  if (!selected.size) return [];
+  if (selected.size * 8 >= entries.length) return entries.filter(entry => selected.has(entry.path));
+  return [...selected].map(path => rowIndex(entries, path)).filter(i => i >= 0)
+    .sort((a, b) => a - b).map(i => entries[i]);
+}
+
+export function formatSize(bytes: number, isDir: boolean): string {
+  if (isDir) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}

@@ -1,10 +1,14 @@
 import { invoke } from "../diagnostics";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { promptForm } from "./Prompt";
 
 type Challenge = { id: string; address: string; message: string; prompts: [string, boolean][] };
 
 export async function installSshPrompts() {
+  await listen<{ event: string; message: string; action: string }>("editor:retry", async ({ payload }) => {
+    const answer = await promptForm("远程编辑", <pre>{payload.message}</pre>, [payload.action], AbortSignal.timeout(299000));
+    await emit(payload.event, !!answer);
+  });
   await listen<string>("editor:error", ({ payload }) => {
     void promptForm("远程编辑", payload, []);
   });

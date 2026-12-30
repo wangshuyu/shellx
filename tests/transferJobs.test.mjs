@@ -217,3 +217,24 @@ test("removing an overwrite before commit preserves the original", async (t) => 
   assert.equal(cleanup.mock.callCount(), 1);
   assert.match(cleanup.mock.calls[0].arguments[1], /^\/dst\/\.shellx-/);
 });
+
+
+test("1,000 replacements use one listing and recheck each destination before installation", async t => {
+  let lists = 0, checks = 0;
+  const renamed = new Set();
+  const sources = Array.from({length: 1000}, (_, i) => file(String(i)));
+  const targets = sources.map(f => file(f.name, "/dst/" + f.name));
+  for (const op of ["sftpUpload", "remoteChmod", "sftpDelete"]) t.mock.method(api, op, async () => {});
+  t.mock.method(api, "sftpRename", async (_, from, to) => { renamed.add(from); renamed.add(to); });
+  const opts = {
+    ...options,
+    list: async () => { lists++; return { entries: targets }; },
+    stat: async path => { checks++; return [3, path === "/dst/789" ? 2 : 1]; },
+  };
+  const jobs = await buildJobs(sources, opts, async () => ({ choice: "overwrite", all: true }));
+  const failures = await runJobs(jobs, opts, 6);
+  assert.deepEqual([lists, checks, failures.size], [1, 1000, 1]);
+  assert.match(failures.get("/src/789"), /目标已变化/);
+  assert.ok(!renamed.has("/dst/789"));
+  assert.ok(renamed.has("/dst/999"));
+});

@@ -1,8 +1,11 @@
-import { api } from "./api.ts";
+import { drainWork } from "./directoryScan.ts";
+import { api as defaultApi, fileApi } from "./api.ts";
 import type { ComparisonCache } from "./compareDirectories";
 import type { DirListing, FileEntry } from "./types";
 export type Kind = "local" | "remote";
 export type Options = {
+  batch?: string;
+  stat?: (path: string) => Promise<[number, number]>;
   tab: string;
   ftp: boolean;
   from: Kind;
@@ -42,6 +45,7 @@ export async function buildJobs(
     resumable: boolean,
   ) => Promise<{ choice: string; all: boolean }>,
 ) {
+  const api = o.batch ? fileApi(o.batch, o.tab) : defaultApi;
   const jobs: Job[] = [];
   const rules = new Map<boolean, string>();
   async function resolveConflict(src: FileEntry, existing: FileEntry) {
@@ -68,7 +72,11 @@ export async function buildJobs(
     const cached = cache?.get(pair);
     o.onCompare?.(!!cached);
     if (cached) return cached.count === 0;
-    const [a, b] = await Promise.all([digest(o.from, src), digest(o.to, dst)]);
+    const forward = o.comparison?.forward;
+    const [a, b] = await Promise.all([
+      cache ? cache.digest(forward ? "left" : "right", src, () => digest(o.from, src)) : digest(o.from, src),
+      cache ? cache.digest(forward ? "right" : "left", dst, () => digest(o.to, dst)) : digest(o.to, dst),
+    ]);
     if (cache && generation !== undefined)
       cache.save(pair, { count: Number(a !== b), checked: 1, scanned: 0 }, generation);
     return a === b;
@@ -148,19 +156,16 @@ export async function buildJobs(
   // A single pool spans all levels. Never hold a slot while waiting for child jobs.
   if (o.sync) {
     const limit = o.ftp ? 1 : Math.max(1, Math.min(6, o.concurrency ?? 3));
-    while (work.length) {
-      const batch = work.splice(Math.max(0, work.length - limit));
-      const results = await Promise.allSettled(batch.map(async task => {
-        await o.check();
-        await task();
-      }));
-      for (const result of results) if (result.status === "rejected") throw result.reason;
-    }
+    await drainWork(work, limit, async task => {
+      await o.check();
+      await task();
+    });
     jobs.sort((a, b) => a.dst < b.dst ? -1 : a.dst > b.dst ? 1 : 0);
   }
   return jobs;
 }
 export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
+  const api = o.batch ? fileApi(o.batch, o.tab) : defaultApi;
   const { tab, ftp, from, to } = o;
   const remote = ftp
     ? {
@@ -219,8 +224,12 @@ export async function runJobs(jobs: Job[], o: Options, concurrency: number) {
       if (o.removed?.has(id)) return;
       if (to === "remote" && !ftp)
         await api.remoteChmod(tab, tmp, permissionBits(existing.permissions), false);
-      const current = (await o.list(to, parent, true)).entries.find((f) => f.path === existing.path);
-      if (!current || current.size !== existing.size || current.modified !== existing.modified)
+      // FTP LIST timestamps and MDTM can use different precision and time zones.
+      const current = o.stat ? await o.stat(existing.path) : await o.list(to, parent, true).then(list => {
+        const entry = list.entries.find(f => f.path === existing.path && !f.isDir);
+        return entry && [entry.size, entry.modified];
+      });
+      if (!current || current[0] !== existing.size || current[1] !== existing.modified)
         throw Error("目标已变化，请重新检查 " + dst);
       await o.check();
       if (o.removed?.has(id)) return;

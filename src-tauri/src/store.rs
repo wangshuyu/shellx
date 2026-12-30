@@ -1,5 +1,5 @@
 use crate::settings::app_config_dir;
-use base64::Engine;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::digest;
 use ring::pbkdf2;
@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 const ENC_PREFIX: &str = "enc:";
 const PBKDF2_ITERS: u32 = 100_000;
@@ -61,9 +62,13 @@ pub struct JumpOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MasterKeyMeta {
-    salt: String,
+pub(crate) struct MasterKeyMeta {
+    pub salt: String,
     verifier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,11 +76,14 @@ struct MasterKeyMeta {
 pub struct MasterPasswordStatus {
     pub enabled: bool,
     pub unlocked: bool,
+    pub backup_ready: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MasterKeyState {
-    pub key: Mutex<Option<[u8; 32]>>,
+    pub locked: Arc<std::sync::atomic::AtomicBool>,
+    pub lock_pending: Arc<std::sync::atomic::AtomicBool>,
+    pub key: Arc<Mutex<Option<[u8; 32]>>>,
 }
 
 pub(crate) fn sessions_file_path() -> Result<PathBuf, String> {
@@ -86,13 +94,104 @@ fn master_key_meta_path() -> Result<PathBuf, String> {
     Ok(app_config_dir()?.join("master_key.json"))
 }
 
-fn load_master_meta() -> Option<MasterKeyMeta> {
-    let path = master_key_meta_path().ok()?;
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+pub(crate) fn load_master_meta() -> Result<Option<MasterKeyMeta>, String> {
+    match fs::read(master_key_meta_path()?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| "主控密码配置损坏".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("读取主控密码配置失败: {e}")),
+    }
 }
 
-fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "生成随机数据失败")?;
+    Ok(bytes)
+}
+
+fn strong(password: &str) -> Result<(), String> {
+    if password.trim().chars().count() < 8 {
+        return Err("新主控密码至少需要 8 个字符".into());
+    }
+    Ok(())
+}
+
+// The v3 envelope fixes the parameters, so an untrusted backup cannot choose resource limits.
+fn wrapping_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let mut key = Zeroizing::new([0; 32]);
+    let params = argon2::Params::new(32768, 3, 1, Some(32)).map_err(|e| e.to_string())?;
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), salt, key.as_mut())
+        .map_err(|e| e.to_string())?;
+    Ok(key)
+}
+
+fn unwrap_key(wrapping: &[u8; 32], value: &str) -> Result<[u8; 32], String> {
+    if !value.starts_with(ENC_PREFIX) {
+        return Err("密钥格式无效".into());
+    }
+    let encoded =
+        Zeroizing::new(decrypt_secret(wrapping, value).map_err(|_| "密码错误或密钥损坏")?);
+    STANDARD
+        .decode(encoded.as_bytes())
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| "密钥格式无效".into())
+}
+
+impl MasterKeyMeta {
+    pub fn new(password: &str, key: &[u8; 32]) -> Result<Self, String> {
+        strong(password)?;
+        let salt = random::<16>()?;
+        let wrapping = wrapping_key(password, &salt)?;
+        Ok(Self {
+            salt: STANDARD.encode(salt),
+            verifier: compute_verifier(key),
+            wrapped_key: Some(encrypt_secret(
+                &wrapping,
+                &Zeroizing::new(STANDARD.encode(key)),
+            )?),
+            recovery: None,
+        })
+    }
+    pub fn open(&self, password: &str) -> Result<[u8; 32], String> {
+        let salt: [u8; 16] = STANDARD
+            .decode(&self.salt)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or("主控密码配置损坏")?;
+        let key = match &self.wrapped_key {
+            Some(encrypted) => unwrap_key(&*wrapping_key(password, &salt)?, encrypted)?,
+            None => derive_key(password, &salt),
+        };
+        if compute_verifier(&key) != self.verifier {
+            return Err("主控密码错误".into());
+        }
+        Ok(key)
+    }
+    pub fn encode(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+}
+
+impl MasterKeyState {
+    pub fn set(&self, next: Option<[u8; 32]>) -> Result<(), String> {
+        let mut key = self.key.lock().map_err(|_| "密钥锁异常")?;
+        key.zeroize();
+        *key = next;
+        self.locked
+            .store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+    pub fn unlocked(&self) -> bool {
+        self.key.lock().is_ok_and(|k| k.is_some())
+    }
+}
+
+pub(crate) fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
     let mut key = [0u8; 32];
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
@@ -112,13 +211,13 @@ fn compute_verifier(key: &[u8; 32]) -> String {
     base64::engine::general_purpose::STANDARD.encode(hash.as_ref())
 }
 
-fn encrypt_secret(key_bytes: &[u8; 32], plaintext: &str) -> Result<String, String> {
+pub(crate) fn encrypt_secret(key_bytes: &[u8; 32], plaintext: &str) -> Result<String, String> {
     let rng = SystemRandom::new();
     let mut nonce_bytes = [0u8; 12];
     rng.fill(&mut nonce_bytes)
         .map_err(|_| "生成随机 Nonce 失败".to_string())?;
-    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-        .map_err(|_| "初始化加密密钥失败".to_string())?;
+    let unbound =
+        UnboundKey::new(&AES_256_GCM, key_bytes).map_err(|_| "初始化加密密钥失败".to_string())?;
     let key = LessSafeKey::new(unbound);
     let mut in_out = plaintext.as_bytes().to_vec();
     key.seal_in_place_append_tag(
@@ -136,7 +235,7 @@ fn encrypt_secret(key_bytes: &[u8; 32], plaintext: &str) -> Result<String, Strin
     ))
 }
 
-fn decrypt_secret(key_bytes: &[u8; 32], value: &str) -> Result<String, String> {
+pub(crate) fn decrypt_secret(key_bytes: &[u8; 32], value: &str) -> Result<String, String> {
     let Some(encoded) = value.strip_prefix(ENC_PREFIX) else {
         return Ok(value.to_string());
     };
@@ -148,8 +247,8 @@ fn decrypt_secret(key_bytes: &[u8; 32], value: &str) -> Result<String, String> {
     }
     let nonce_bytes: [u8; 12] = raw[..12].try_into().map_err(|_| "Nonce 无效".to_string())?;
     let mut cipher = raw[12..].to_vec();
-    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-        .map_err(|_| "初始化解密密钥失败".to_string())?;
+    let unbound =
+        UnboundKey::new(&AES_256_GCM, key_bytes).map_err(|_| "初始化解密密钥失败".to_string())?;
     let key = LessSafeKey::new(unbound);
     let plain = key
         .open_in_place(
@@ -168,34 +267,38 @@ pub(crate) fn load_raw_sessions() -> Result<Vec<SessionConfig>, String> {
     }
     let text = fs::read_to_string(&path).map_err(|e| format!("读取会话配置失败: {e}"))?;
     if text.trim().is_empty() {
-        return Ok(Vec::new());
+        return Err("会话文件内容为空，已停止覆盖，请检查本机备份".into());
     }
     serde_json::from_str(&text).map_err(|e| format!("解析会话配置失败: {e}"))
 }
 
 pub(crate) fn save_raw_sessions(sessions: &[SessionConfig]) -> Result<(), String> {
     let path = sessions_file_path()?;
-    let text = serde_json::to_string_pretty(sessions)
-        .map_err(|e| format!("序列化会话配置失败: {e}"))?;
-    fs::write(&path, text).map_err(|e| format!("写入会话配置失败: {e}"))
+    let text =
+        serde_json::to_string_pretty(sessions).map_err(|e| format!("序列化会话配置失败: {e}"))?;
+    crate::restore::write_json::<Vec<SessionConfig>>(&path, text.as_bytes())
 }
 
-fn active_key(state: &MasterKeyState) -> Result<Option<[u8; 32]>, String> {
-    let enabled = load_master_meta().is_some();
+pub(crate) fn active_key(state: &MasterKeyState) -> Result<Option<[u8; 32]>, String> {
+    let meta = load_master_meta()?;
     let guard = state.key.lock().map_err(|_| "密钥锁异常".to_string())?;
-    if enabled && guard.is_none() {
-        return Err("主控密码未解锁".to_string());
+    match (meta, *guard) {
+        (Some(_), None) => Err("主控密码未解锁".into()),
+        (Some(meta), Some(k)) if compute_verifier(&k) == meta.verifier => Ok(Some(k)),
+        (None, None) => Ok(None),
+        _ => Err("主控密码配置已变化，请重启并重新解锁".into()),
     }
-    Ok(*guard)
 }
 
 fn local_jump_passwords(sessions: &mut [SessionConfig], protect: bool) -> Result<(), String> {
     for session in sessions.iter_mut().filter(|s| s.protocol == "jumpserver") {
-        let Some(password) = session.password.as_mut().filter(|p| !p.is_empty()) else { continue };
+        let Some(password) = session.password.as_mut().filter(|p| !p.is_empty()) else {
+            continue;
+        };
         #[cfg(windows)]
         {
-            use base64::engine::general_purpose::STANDARD;
             use crate::github::protected_token::dpapi;
+            use base64::engine::general_purpose::STANDARD;
             if protect {
                 let bytes = dpapi(password.as_bytes(), true).map_err(|e| e.to_string())?;
                 *password = format!("dpapi:{}", STANDARD.encode(bytes));
@@ -206,12 +309,17 @@ fn local_jump_passwords(sessions: &mut [SessionConfig], protect: bool) -> Result
             }
         }
         #[cfg(not(windows))]
-        if protect { return Err("请先开启主控密码再记住堡垒机密码".into()); }
+        if protect {
+            return Err("请先开启主控密码再记住堡垒机密码".into());
+        }
     }
     Ok(())
 }
 
-fn decrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> Result<Vec<SessionConfig>, String> {
+pub(crate) fn decrypt_sessions(
+    mut sessions: Vec<SessionConfig>,
+    key: Option<[u8; 32]>,
+) -> Result<Vec<SessionConfig>, String> {
     let Some(k) = key else {
         local_jump_passwords(&mut sessions, false)?;
         return Ok(sessions);
@@ -227,7 +335,10 @@ fn decrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> 
     Ok(sessions)
 }
 
-fn encrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> Result<Vec<SessionConfig>, String> {
+pub(crate) fn encrypt_sessions(
+    mut sessions: Vec<SessionConfig>,
+    key: Option<[u8; 32]>,
+) -> Result<Vec<SessionConfig>, String> {
     let Some(k) = key else {
         local_jump_passwords(&mut sessions, true)?;
         return Ok(sessions);
@@ -248,111 +359,155 @@ fn encrypt_sessions(mut sessions: Vec<SessionConfig>, key: Option<[u8; 32]>) -> 
 }
 
 #[tauri::command]
-pub fn master_password_status(state: State<'_, MasterKeyState>) -> Result<MasterPasswordStatus, String> {
-    let enabled = load_master_meta().is_some();
-    let unlocked = !enabled || state.key.lock().map_err(|_| "密钥锁异常".to_string())?.is_some();
-    Ok(MasterPasswordStatus { enabled, unlocked })
+pub fn master_password_status(
+    state: State<'_, MasterKeyState>,
+) -> Result<MasterPasswordStatus, String> {
+    let meta = load_master_meta()?;
+    let enabled = meta.is_some();
+    Ok(MasterPasswordStatus {
+        enabled,
+        unlocked: !enabled || state.unlocked(),
+        backup_ready: meta.is_some_and(|m| m.wrapped_key.is_some()),
+    })
+}
+
+async fn key_operation<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    // Blocking workers do not inherit the test task's isolated config directory.
+    #[cfg(test)]
+    let dir = crate::settings::TEST_CONFIG.with(Clone::clone);
+    #[cfg(test)]
+    let operation = move || crate::settings::TEST_CONFIG.sync_scope(dir, operation);
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn unlock_master_password(
+pub async fn unlock_master_password(
     state: State<'_, MasterKeyState>,
     password: String,
 ) -> Result<(), String> {
-    let Some(meta) = load_master_meta() else {
-        return Ok(());
-    };
-    let salt = base64::engine::general_purpose::STANDARD
-        .decode(&meta.salt)
-        .map_err(|_| "主控密码配置损坏".to_string())?;
-    let derived = derive_key(&password, &salt);
-    if compute_verifier(&derived) != meta.verifier {
-        return Err("主控密码错误".to_string());
-    }
-    *state.key.lock().map_err(|_| "密钥锁异常".to_string())? = Some(derived);
-    crate::logger::log_info("SECURITY", "主控密码解锁成功");
-    Ok(())
+    let state = state.inner().clone();
+    key_operation(move || {
+        let _guard = crate::restore::lock()?;
+        let Some(meta) = load_master_meta()? else {
+            return Ok(());
+        };
+        let password = Zeroizing::new(password);
+        let key = meta.open(&password)?;
+        if meta.wrapped_key.is_none() && strong(&password).is_ok() {
+            // Preserve the original data key so existing encrypted sessions and v1 backups remain readable.
+            let updated = MasterKeyMeta::new(&password, &key)?;
+            crate::restore::replace(&master_key_meta_path()?, updated.encode()?.as_bytes())?;
+        }
+        state.set(Some(key))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_master_password(
+pub async fn set_master_password(
     state: State<'_, MasterKeyState>,
     current_password: Option<String>,
     new_password: String,
 ) -> Result<(), String> {
-    if new_password.trim().len() < 6 {
-        return Err("主控密码长度不能少于 6 位".to_string());
-    }
-
-    let old_key = if let Some(meta) = load_master_meta() {
-        let cur = current_password.unwrap_or_default();
-        let salt = base64::engine::general_purpose::STANDARD
-            .decode(&meta.salt)
-            .map_err(|_| "主控密码配置损坏".to_string())?;
-        let derived = derive_key(&cur, &salt);
-        if compute_verifier(&derived) != meta.verifier {
-            return Err("当前主控密码错误".to_string());
-        }
-        Some(derived)
-    } else {
-        None
-    };
-
-    let plain_sessions = decrypt_sessions(load_raw_sessions()?, old_key)?;
-
-    let rng = SystemRandom::new();
-    let mut new_salt = [0u8; 16];
-    rng.fill(&mut new_salt)
-        .map_err(|_| "生成随机盐失败".to_string())?;
-    let new_key = derive_key(&new_password, &new_salt);
-    let new_meta = MasterKeyMeta {
-        salt: base64::engine::general_purpose::STANDARD.encode(new_salt),
-        verifier: compute_verifier(&new_key),
-    };
-
-    let encrypted_sessions = encrypt_sessions(plain_sessions, Some(new_key))?;
-    save_raw_sessions(&encrypted_sessions)?;
-
-    let meta_path = master_key_meta_path()?;
-    let meta_text = serde_json::to_string_pretty(&new_meta)
-        .map_err(|e| format!("序列化主控密码信息失败: {e}"))?;
-    fs::write(meta_path, meta_text).map_err(|e| format!("写入主控密码信息失败: {e}"))?;
-
-    *state.key.lock().map_err(|_| "密钥锁异常".to_string())? = Some(new_key);
-    crate::logger::log_info("SECURITY", "已更新主控密码并加密会话数据");
-    Ok(())
+    let state = state.inner().clone();
+    key_operation(move || {
+        let _guard = crate::restore::lock()?;
+        let new_password = Zeroizing::new(new_password);
+        strong(&new_password)?;
+        let old_key = load_master_meta()?
+            .map(|m| m.open(&Zeroizing::new(current_password.unwrap_or_default())))
+            .transpose()?;
+        let plain = decrypt_sessions(load_raw_sessions()?, old_key)?;
+        let key = random::<32>()?;
+        let meta = MasterKeyMeta::new(&new_password, &key)?;
+        let stored = encrypt_sessions(plain, Some(key))?;
+        crate::restore::change_key(&app_config_dir()?, &stored, Some(&meta.encode()?))?;
+        state.set(Some(key))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_master_password(
+pub async fn remove_master_password(
     state: State<'_, MasterKeyState>,
     current_password: String,
 ) -> Result<(), String> {
-    let Some(meta) = load_master_meta() else {
-        return Ok(());
-    };
-    let salt = base64::engine::general_purpose::STANDARD
-        .decode(&meta.salt)
-        .map_err(|_| "主控密码配置损坏".to_string())?;
-    let derived = derive_key(&current_password, &salt);
-    if compute_verifier(&derived) != meta.verifier {
-        return Err("当前主控密码错误".to_string());
-    }
+    let state = state.inner().clone();
+    key_operation(move || {
+        let _guard = crate::restore::lock()?;
+        let Some(meta) = load_master_meta()? else {
+            return Ok(());
+        };
+        let key = meta.open(&Zeroizing::new(current_password))?;
+        let plain = decrypt_sessions(load_raw_sessions()?, Some(key))?;
+        crate::restore::change_key(&app_config_dir()?, &encrypt_sessions(plain, None)?, None)?;
+        state.set(None)
+    })
+    .await
+}
 
-    let plain_sessions = decrypt_sessions(load_raw_sessions()?, Some(derived))?;
-    save_raw_sessions(&encrypt_sessions(plain_sessions, None)?)?;
+#[tauri::command]
+pub async fn create_recovery_key(
+    state: State<'_, MasterKeyState>,
+    password: String,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    key_operation(move || {
+        let _guard = crate::restore::lock()?;
+        let mut meta = load_master_meta()?.ok_or("请先设置主控密码")?;
+        let key = active_key(&state)?.ok_or("请先解锁")?;
+        meta.open(&Zeroizing::new(password))?;
+        let recovery = Zeroizing::new(random::<32>()?);
+        meta.recovery = Some(encrypt_secret(
+            &recovery,
+            &Zeroizing::new(STANDARD.encode(key)),
+        )?);
+        crate::restore::replace(&master_key_meta_path()?, meta.encode()?.as_bytes())?;
+        Ok(STANDARD.encode(*recovery))
+    })
+    .await
+}
 
-    let meta_path = master_key_meta_path()?;
-    if meta_path.exists() {
-        let _ = fs::remove_file(meta_path);
-    }
-    *state.key.lock().map_err(|_| "密钥锁异常".to_string())? = None;
-    crate::logger::log_info("SECURITY", "已取消主控密码保护");
-    Ok(())
+#[tauri::command]
+pub async fn recover_master_password(
+    state: State<'_, MasterKeyState>,
+    recovery: String,
+    new_password: String,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    key_operation(move || {
+        let _guard = crate::restore::lock()?;
+        let meta = load_master_meta()?.ok_or("本机尚未设置主控密码")?;
+        let recovery = Zeroizing::new(recovery);
+        let bytes: [u8; 32] = STANDARD
+            .decode(recovery.trim())
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or("恢复密钥无效")?;
+        let key = unwrap_key(
+            &Zeroizing::new(bytes),
+            meta.recovery.as_deref().ok_or("本机未设置恢复密钥")?,
+        )?;
+        if compute_verifier(&key) != meta.verifier {
+            return Err("恢复密钥无效".into());
+        }
+        let new_key = random::<32>()?;
+        let next = MasterKeyMeta::new(&Zeroizing::new(new_password), &new_key)?;
+        let plain = decrypt_sessions(load_raw_sessions()?, Some(key))?;
+        let stored = encrypt_sessions(plain, Some(new_key))?;
+        crate::restore::change_key(&app_config_dir()?, &stored, Some(&next.encode()?))?;
+        state.set(Some(new_key))
+    })
+    .await
 }
 
 #[tauri::command]
 pub fn list_sessions(state: State<'_, MasterKeyState>) -> Result<Vec<SessionConfig>, String> {
+    let _guard = crate::restore::lock()?;
     let key = active_key(&state)?;
     decrypt_sessions(load_raw_sessions()?, key)
 }
@@ -362,6 +517,7 @@ pub fn import_sessions(
     state: State<'_, MasterKeyState>,
     incoming: Vec<SessionConfig>,
 ) -> Result<Vec<SessionConfig>, String> {
+    let _guard = crate::restore::lock()?;
     let key = active_key(&state)?;
     let mut sessions = decrypt_sessions(load_raw_sessions()?, key)?;
     for mut item in incoming {
@@ -380,6 +536,7 @@ pub fn upsert_session(
     state: State<'_, MasterKeyState>,
     mut session: SessionConfig,
 ) -> Result<Vec<SessionConfig>, String> {
+    let _guard = crate::restore::lock()?;
     let key = active_key(&state)?;
     let mut sessions = decrypt_sessions(load_raw_sessions()?, key)?;
     if session.id.trim().is_empty() {
@@ -403,6 +560,7 @@ pub fn delete_session(
     state: State<'_, MasterKeyState>,
     id: String,
 ) -> Result<Vec<SessionConfig>, String> {
+    let _guard = crate::restore::lock()?;
     let key = active_key(&state)?;
     let mut sessions = decrypt_sessions(load_raw_sessions()?, key)?;
     sessions.retain(|s| s.id != id);
@@ -423,7 +581,10 @@ fn place_session(
     anchor_id: Option<&str>,
     after: bool,
 ) -> Result<(), String> {
-    let source = sessions.iter().position(|s| s.id == id).ok_or("会话不存在")?;
+    let source = sessions
+        .iter()
+        .position(|s| s.id == id)
+        .ok_or("会话不存在")?;
     let in_group = |s: &SessionConfig| {
         let name = s.group.trim();
         name == group || (name.is_empty() && group == DEFAULT_GROUP)
@@ -436,7 +597,10 @@ fn place_session(
                 .ok_or("目标会话已变更，请刷新后重试")?;
             pos + usize::from(after)
         }
-        None => sessions.iter().rposition(in_group).map_or(sessions.len(), |i| i + 1),
+        None => sessions
+            .iter()
+            .rposition(in_group)
+            .map_or(sessions.len(), |i| i + 1),
     };
     let mut session = sessions.remove(source);
     session.group = group.to_owned();
@@ -452,6 +616,7 @@ pub fn move_session(
     anchor_id: Option<String>,
     after: bool,
 ) -> Result<Vec<SessionConfig>, String> {
+    let _guard = crate::restore::lock()?;
     let key = active_key(&state)?;
     let mut sessions = load_raw_sessions()?;
     let group = group.trim();
@@ -508,6 +673,7 @@ pub fn change_group(
     old_name: Option<String>,
     new_name: Option<String>,
 ) -> Result<Vec<String>, String> {
+    let _guard = crate::restore::lock()?;
     active_key(&state)?;
     let mut settings = crate::settings::load_settings();
     // Only group metadata changes. Keep stored secrets in their original form.
@@ -526,8 +692,7 @@ pub fn change_group(
     }
     if let Err(error) = crate::settings::save_settings_to_disk(&settings) {
         if moved {
-            save_raw_sessions(&original)
-                .map_err(|e| format!("{error}，回滚会话失败: {e}"))?;
+            save_raw_sessions(&original).map_err(|e| format!("{error}，回滚会话失败: {e}"))?;
         }
         return Err(error);
     }
@@ -680,7 +845,9 @@ mod group_tests {
         item.password = Some("sample-test-only".into());
         for key in [None, Some([7u8; 32])] {
             let stored = encrypt_sessions(vec![item.clone()], key).unwrap();
-            assert!(!serde_json::to_string(&stored).unwrap().contains("sample-test-only"));
+            assert!(!serde_json::to_string(&stored)
+                .unwrap()
+                .contains("sample-test-only"));
             assert_eq!(decrypt_sessions(stored, key).unwrap(), vec![item.clone()]);
         }
     }
@@ -740,5 +907,42 @@ mod group_tests {
         }
         assert_eq!(groups, ["A"]);
         assert_eq!(sessions[0].group, "B");
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+    #[test]
+    fn count_characters_not_bytes() {
+        assert!(strong("1234567").is_err());
+        assert!(strong("12345678").is_ok());
+        assert!(strong(" 密码只有七个字 ").is_err());
+        assert!(strong("中文密码共八个字").is_ok());
+    }
+
+    #[tokio::test]
+    async fn legacy_password_upgrades_without_reencrypting_sessions() {
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Manager,
+        };
+        let app = mock_builder()
+            .manage(MasterKeyState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        crate::settings::TEST_CONFIG.scope(dir.clone(),async{
+            for pw in ["short6","longtest"]{
+                let key=derive_key(pw,&[1;16]);
+                let meta=serde_json::json!({"salt":STANDARD.encode([1;16]),"verifier":compute_verifier(&key)});
+                fs::write(master_key_meta_path().unwrap(),meta.to_string()).unwrap();
+                unlock_master_password(app.state(),pw.into()).await.unwrap();
+                assert_eq!(active_key(&app.state()).unwrap(),Some(key));
+                assert_eq!(master_password_status(app.state()).unwrap().backup_ready,pw.len()>=8);
+            }
+        }).await;
+        fs::remove_dir_all(dir).unwrap();
     }
 }

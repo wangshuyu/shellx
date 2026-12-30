@@ -1,3 +1,4 @@
+mod editor;
 use crate::ftp::FtpState;
 use crate::mtime;
 use crate::ssh::{establish_ssh_handle, ActiveConnection, AppState, SftpPool};
@@ -105,6 +106,7 @@ async fn open_sftp_on_handle(
 
 fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, pool: Arc<tokio::sync::Mutex<SftpPool>>) {
     let weak = Arc::downgrade(sftp);
+    let pool = Arc::downgrade(&pool);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(25));
         interval.tick().await; // skip immediate first tick
@@ -115,6 +117,7 @@ fn spawn_sftp_keepalive(sftp: &Arc<SftpSession>, pool: Arc<tokio::sync::Mutex<Sf
             };
             let alive = tokio::time::timeout(Duration::from_secs(10), session.metadata(".")).await;
             if !matches!(alive, Ok(Ok(_))) {
+                let Some(pool) = pool.upgrade() else { break };
                 let mut guard = pool.lock().await;
                 guard.sessions.retain(|cur| !Arc::ptr_eq(cur, &session));
                 break;
@@ -176,10 +179,6 @@ async fn reset_and_reopen_sftp(conn: &ActiveConnection) -> Result<Arc<SftpSessio
     get_or_open_sftp(conn).await
 }
 
-pub async fn warmup_sftp(conn: Arc<ActiveConnection>) {
-    let _ = get_or_open_sftp(&conn).await;
-}
-
 fn is_session_closed_err(err: &str) -> bool {
     let lower = err.to_lowercase();
     lower.contains("closed")
@@ -226,12 +225,51 @@ fn join_remote_path(base: &str, name: &str) -> String {
     }
 }
 
-fn sort_entries(entries: &mut [FileEntry]) {
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+pub(crate) fn sort_entries(entries: &mut [FileEntry]) {
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+}
+
+// Recheck just the destination immediately before swapping the staged file.
+#[tauri::command]
+pub async fn transfer_stat(
+    state: State<'_, AppState>,
+    ftp_state: State<'_, FtpState>,
+    ftp: bool,
+    tab_id: String,
+    path: String,
+    local: bool,
+) -> Result<(u64, u64), String> {
+    if local {
+        let m = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !m.is_file() {
+            return Err("目标不再是普通文件".into());
+        }
+        return Ok((
+            m.len(),
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |t| t.as_secs()),
+        ));
+    }
+    if ftp {
+        return crate::ftp::transfer_stat(ftp_state, tab_id, path).await;
+    }
+    let conn = get_connection(&state, &tab_id).await?;
+    let sftp = get_or_open_sftp(&conn).await?;
+    let m = tokio::time::timeout(Duration::from_secs(15), sftp.symlink_metadata(path))
+        .await
+        .map_err(|_| "校验目标文件超时")?
+        .map_err(|e| e.to_string())?;
+    if m.is_dir() || m.is_symlink() {
+        return Err("目标不再是普通文件".into());
+    }
+    Ok((
+        m.size.ok_or("无法校验目标文件大小")?,
+        m.mtime.unwrap_or_default() as u64,
+    ))
 }
 
 fn is_clean_abs_path(p: &str) -> bool {
@@ -524,18 +562,28 @@ async fn copy_stream(
     tab: &Transfer,
     mut count: u64,
     total: u64,
-    progress: &mut Progress<'_>,
+    mut update: impl FnMut(u64),
 ) -> Result<(), String> {
-    let mut buf = vec![0; 65536];
-    loop {
+    // Read ahead one chunk while the previous write is in flight. Keep memory bounded.
+    let cap = if total == 0 {
+        65536
+    } else {
+        total.clamp(1, 128 * 1024) as usize
+    };
+    let mut buf = vec![0; cap];
+    let mut next = vec![0; cap];
+    checkpoint(tab).await?;
+    let mut n = crate::transfer::timed(tab, src.read(&mut buf)).await?;
+    while n != 0 {
         checkpoint(tab).await?;
-        let n = src.read(&mut buf).await.map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        dst.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
+        let (_, read) = tokio::try_join!(
+            crate::transfer::timed(tab, dst.write_all(&buf[..n])),
+            crate::transfer::timed(tab, src.read(&mut next)),
+        )?;
         count += n as u64;
-        progress.update(count);
+        update(count);
+        n = read;
+        std::mem::swap(&mut buf, &mut next);
     }
     if total != 0 && count != total {
         return Err("源文件长度变化，传输未完成".into());
@@ -560,12 +608,15 @@ async fn upload_single_sftp(
     let modified = source.and_then(|m| m.modified().ok());
 
     checkpoint(transfer).await?;
-    let remote_size = sftp
-        .metadata(remote_path)
-        .await
-        .ok()
-        .and_then(|m| m.size)
-        .unwrap_or(0);
+    let remote_size = if overwrite {
+        0
+    } else {
+        sftp.metadata(remote_path)
+            .await
+            .ok()
+            .and_then(|m| m.size)
+            .unwrap_or(0)
+    };
     let resume_offset = resume_offset(remote_size, total, overwrite)?;
 
     let mut remote_file = if resume_offset > 0 {
@@ -606,7 +657,7 @@ async fn upload_single_sftp(
             transfer,
             resume_offset,
             total,
-            &mut progress,
+            |n| progress.update(n),
         )
         .await?;
         mtime::finish_sftp(sftp, remote_file, remote_path, modified).await
@@ -631,11 +682,15 @@ async fn download_single_sftp(
     let total = source.as_ref().and_then(|m| m.size).unwrap_or(0);
     let modified = source.and_then(|m| m.modified().ok());
 
-    let local_size = tokio::fs::metadata(local_path)
-        .await
-        .ok()
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let local_size = if overwrite {
+        0
+    } else {
+        tokio::fs::metadata(local_path)
+            .await
+            .ok()
+            .map(|m| m.len())
+            .unwrap_or(0)
+    };
     let resume_offset = resume_offset(local_size, total, overwrite)?;
 
     let mut remote_file = sftp
@@ -675,7 +730,7 @@ async fn download_single_sftp(
             transfer,
             resume_offset,
             total,
-            &mut progress,
+            |n| progress.update(n),
         )
         .await?;
         mtime::finish_local(local_file, modified).await
@@ -808,6 +863,21 @@ pub async fn remote_chmod(
     .map_err(|e| e.to_string())
 }
 
+struct EditorCopy {
+    path: std::path::PathBuf,
+    directory: std::path::PathBuf,
+    remove: bool,
+}
+
+impl Drop for EditorCopy {
+    fn drop(&mut self) {
+        if self.remove {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_dir(&self.directory);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn open_in_editor(
     app: AppHandle,
@@ -857,6 +927,11 @@ pub async fn open_in_editor(
         .join(Uuid::new_v4().to_string());
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let temp_path = temp_dir.join(sanitize_windows_filename(&file_name));
+    let mut cleanup = EditorCopy {
+        path: temp_path.clone(),
+        directory: temp_dir,
+        remove: true,
+    };
 
     if protocol == "ftp" {
         let conn = ftp_state
@@ -897,71 +972,113 @@ pub async fn open_in_editor(
         file.flush().await.map_err(|e| e.to_string())?;
     }
 
+    let mut previous = editor::local(&temp_path).await?;
     let mut last_mtime = std::fs::metadata(&temp_path)
-        .ok()
-        .and_then(|m| m.modified().ok());
+        .and_then(|m| m.modified())
+        .map_err(|e| e.to_string())?;
     let mut child = launch(&temp_path)?;
-
+    // Some editors delegate to an existing process. Only remove copies after a
+    // confirmed successful exit of a process explicitly asked to wait.
+    cleanup.remove = false;
+    let waits_for_file = Path::new(&editor)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("code.exe") || name.eq_ignore_ascii_case("notepad++.exe")
+        });
     let ssh_conns = ssh_state.connections.clone();
     let ftp_conns = ftp_state.connections.clone();
 
     tokio::spawn(async move {
+        let mut retry = false;
+        let mut dismissed = false;
+        let mut cleanup = cleanup;
+        let mut idle = 0u32;
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            let exited = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
-            let cur_mtime = std::fs::metadata(&temp_path)
-                .ok()
-                .and_then(|m| m.modified().ok());
-
-            if cur_mtime.is_some() && cur_mtime != last_mtime {
-                last_mtime = cur_mtime;
-                let sync_res: Result<u64, String> = if protocol == "ftp" {
-                    let conn_opt = ftp_conns.lock().ok().and_then(|m| m.get(&tab_id).cloned());
-                    if let Some(conn) = conn_opt {
-                        let rp = file_path.clone();
-                        let tp = temp_path.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let mut f = std::fs::File::open(&tp).map_err(|e| e.to_string())?;
-                            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                            let mut stream = conn.lock().map_err(|_| "锁异常".to_string())?;
-                            stream.put_file(&rp, &mut f).map_err(|e| e.to_string())?;
-                            mtime::set_ftp(&mut stream, &rp, cur_mtime);
-                            Ok(len)
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()))
-                    } else {
-                        Err("FTP 连接已断开".to_string())
-                    }
-                } else {
-                    let conn_opt = ssh_conns.lock().await.get(&tab_id).cloned();
-                    if let Some(conn) = conn_opt {
-                        async {
-                            let sftp = get_or_open_sftp(&conn).await?;
-                            let mut local = tokio::fs::File::open(&temp_path)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            let mut remote =
-                                sftp.create(&file_path).await.map_err(|e| e.to_string())?;
-                            let len = tokio::io::copy(&mut local, &mut remote)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            mtime::finish_sftp(&sftp, remote, &file_path, cur_mtime).await?;
-                            Ok(len)
-                        }
-                        .await
-                    } else {
-                        Err("SSH 连接已断开".to_string())
-                    }
-                };
-
-                if let Err(err) = &sync_res {
+            tokio::time::sleep(Duration::from_millis(if idle >= 30 { 2000 } else { 800 })).await;
+            let status = child.try_wait();
+            let exited = !matches!(status, Ok(None));
+            idle = idle.saturating_add(1);
+            let time = match tokio::fs::metadata(&temp_path)
+                .await
+                .and_then(|m| m.modified())
+            {
+                Ok(time) => time,
+                Err(_) if !exited => continue,
+                Err(_) => {
                     let _ = app.emit(
                         "editor:error",
-                        format!("回传失败：{err}。本地副本位于 {}", temp_path.display()),
+                        format!("找不到编辑副本 {}", temp_path.display()),
                     );
+                    break;
                 }
-                if let Ok(len) = sync_res {
+            };
+            if retry || time != last_mtime || (exited && !dismissed) {
+                idle = 0;
+                let sync_res = async {
+                    let current = editor::local(&temp_path).await?;
+                    if current == previous {
+                        return Ok(None);
+                    }
+                    let warning = if protocol == "ftp" {
+                        let conn = ftp_conns
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&tab_id).cloned())
+                            .ok_or("FTP 连接已断开")?;
+                        let (rp, tp) = (file_path.clone(), temp_path.clone());
+                        let (before, after) = (previous.clone(), current.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let mut stream = conn.lock().map_err(|_| "FTP 连接锁异常")?;
+                            tokio::runtime::Handle::current().block_on(editor::save(
+                                &mut *stream,
+                                &rp,
+                                &tp,
+                                time,
+                                &before,
+                                &after,
+                            ))
+                        })
+                        .await
+                        .map_err(|e| e.to_string())??
+                    } else {
+                        let conn = ssh_conns
+                            .lock()
+                            .await
+                            .get(&tab_id)
+                            .cloned()
+                            .ok_or("SSH 连接已断开")?;
+                        let sftp = get_or_open_sftp(&conn).await?;
+                        editor::save(
+                            &mut editor::SftpEditor(sftp.as_ref(), &app),
+                            &file_path,
+                            &temp_path,
+                            time,
+                            &previous,
+                            &current,
+                        )
+                        .await?
+                    };
+                    if let Some(message) = warning {
+                        let _ = app.emit("editor:error", message);
+                    }
+                    let len = current.1;
+                    previous = current;
+                    Ok::<_, String>(Some(len))
+                }
+                .await;
+                last_mtime = time;
+                retry = false;
+                dismissed = false;
+                if let Err(err) = sync_res {
+                    retry = editor::retry(&app, &temp_path, err).await;
+                    dismissed = !retry;
+                    if exited && dismissed {
+                        break;
+                    }
+                    continue;
+                }
+                if let Ok(Some(len)) = sync_res {
                     let _ = app.emit(
                         "sftp:progress",
                         TransferProgress {
@@ -979,6 +1096,14 @@ pub async fn open_in_editor(
             }
 
             if exited {
+                cleanup.remove = waits_for_file
+                    && !dismissed
+                    && matches!(status, Ok(Some(s)) if s.success())
+                    && tokio::fs::metadata(&temp_path)
+                        .await
+                        .and_then(|m| m.modified())
+                        .ok()
+                        == Some(time);
                 break;
             }
         }
@@ -988,7 +1113,13 @@ pub async fn open_in_editor(
 }
 
 #[tauri::command]
-pub fn local_list(path: String) -> Result<DirListing, String> {
+pub async fn local_list(path: String) -> Result<DirListing, String> {
+    tokio::task::spawn_blocking(move || list_local_dir(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn list_local_dir(path: String) -> Result<DirListing, String> {
     let target = if path.trim().is_empty() {
         dirs::home_dir().unwrap_or_else(|| PathBuf::from("C:\\"))
     } else {
@@ -1080,14 +1211,9 @@ async fn copy_single_sftp(
 
     let mut progress = Progress::new(app, transfer, "upload", src_path, total);
     let result = async {
-        copy_stream(
-            &mut src_file,
-            &mut dst_file,
-            transfer,
-            0,
-            total,
-            &mut progress,
-        )
+        copy_stream(&mut src_file, &mut dst_file, transfer, 0, total, |n| {
+            progress.update(n)
+        })
         .await?;
         mtime::finish_sftp(sftp, dst_file, dst_path, modified).await
     }
@@ -1141,14 +1267,9 @@ async fn copy_single_local(
         total,
     );
     let result = async {
-        copy_stream(
-            &mut src_file,
-            &mut dst_file,
-            transfer,
-            0,
-            total,
-            &mut progress,
-        )
+        copy_stream(&mut src_file, &mut dst_file, transfer, 0, total, |n| {
+            progress.update(n)
+        })
         .await?;
         mtime::finish_local(dst_file, modified).await
     }
@@ -1187,4 +1308,35 @@ pub fn open_in_explorer(path: String, select: bool) -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("打开资源管理器失败: {e}"))?;
     Ok(())
+}
+
+#[tokio::test]
+async fn pipelined_copy_preserves_chunks_and_resume_offset() {
+    let tab = Transfer::new("copy-stream".into(), None);
+    for len in [0, 1, 131072, 262145, 1048579] {
+        let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let start = len / 4;
+        let mut dst = data[..start].to_vec();
+        let mut count = start as u64;
+        copy_stream(
+            &mut &data[start..],
+            &mut dst,
+            &tab,
+            start as u64,
+            len as u64,
+            |n| {
+                assert!(n > count);
+                count = n;
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(count, len as u64);
+        assert_eq!(dst, data);
+    }
+    assert!(
+        copy_stream(&mut &b"ab"[..], &mut Vec::new(), &tab, 0, 3, |_| {})
+            .await
+            .is_err()
+    );
 }

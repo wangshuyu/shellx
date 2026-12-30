@@ -1,3 +1,4 @@
+import { drainWork } from "./directoryScan.ts";
 import type { DirListing, FileEntry } from "./types";
 
 export type Difference = "left" | "right" | "type" | "size" | "content" | "nested" | "pending" | "incomplete";
@@ -86,12 +87,27 @@ function pairKey([a, b]: Pair) {
 // Scoped to one tab, connection, pane arrangement and set of visibility rules.
 export class ComparisonCache {
   // A large folder's file hashes must not evict the summaries of its siblings.
+  private reads = new Map<string, Promise<string>>();
   private files = new Map<string, Summary>();
   private directories = new Map<string, Summary>();
   private levels = new Map<string, PendingLevel>();
   private pendingPairs = 0;
   private revision = 0;
   private parents = new Map<string, [DirListing, DirListing]>();
+
+  // A running directory comparison and its transfer preview can read the same
+  // file. Share only concurrent digest reads, never a later overwrite check.
+  digest(side: "left" | "right", entry: FileEntry, read: () => Promise<string>) {
+    if (!entry.modified) return read();
+    const key = JSON.stringify([side, entry.path, entry.size, entry.modified]);
+    const pending = this.reads.get(key);
+    if (pending) return pending;
+    const request = read().finally(() => {
+      if (this.reads.get(key) === request) this.reads.delete(key);
+    });
+    this.reads.set(key, request);
+    return request;
+  }
 
   rememberParent(left: DirListing, right: DirListing) {
     const key = JSON.stringify([left.path, right.path]);
@@ -144,6 +160,7 @@ export class ComparisonCache {
 
   clear() {
     this.revision++;
+    this.reads.clear();
     this.parents.clear();
     this.files.clear();
     this.directories.clear();
@@ -165,6 +182,7 @@ export class ComparisonCache {
 
   private invalidateMatching(matches: (a: string, b: string) => boolean) {
     this.revision++;
+    this.reads.clear();
     this.parents.clear();
     for (const results of [this.files, this.directories, this.levels]) {
       for (const key of results.keys()) {
@@ -283,7 +301,10 @@ export async function compareDirectories(
         for (const child of level.children) schedule(child, job);
       } else {
         checkedNow++;
-        const [l, r] = await Promise.allSettled([digest("left", a), digest("right", b)]);
+        const [l, r] = await Promise.allSettled([
+          cache.digest("left", a, () => digest("left", a)),
+          cache.digest("right", b, () => digest("right", b)),
+        ]);
         if (signal.aborted) return;
         if (l.status === "rejected") throw l.reason;
         if (r.status === "rejected") throw r.reason;
@@ -306,21 +327,7 @@ export async function compareDirectories(
 
   // A directory releases its slot as soon as its listing arrives. Children
   // use the same pool, so even one large folder can fill all available slots.
-  const limit = Math.min(6, Math.max(1, Math.trunc(concurrency) || 1));
-  await new Promise<void>((resolve, reject) => {
-    let active = 0;
-    function pump() {
-      while (!signal.aborted && active < limit && queue.length) {
-        active++;
-        run(queue.pop()!).then(() => {
-          active--;
-          pump();
-        }, reject);
-      }
-      if (!active) resolve();
-    }
-    pump();
-  });
+  await drainWork(queue, concurrency, run, signal);
   if (signal.aborted) return;
   // A scan started inside a folder also completes that folder's row in its parent.
   if (currentDirectory && !errors.size) {

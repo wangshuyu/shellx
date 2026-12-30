@@ -1,10 +1,11 @@
+pub mod latency;
 use crate::store::SessionConfig;
-use base64::Engine;
 use russh::client::{self, Handle};
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
 use russh::ChannelMsg;
 use russh_sftp::client::SftpSession;
-use serde::Serialize;
+use tauri::ipc::{Channel, InvokeResponseBody};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use tokio::sync::{mpsc, Mutex};
 pub enum ShellCmd {
     Data(Vec<u8>),
     Resize { cols: u32, rows: u32 },
+    Consumed(usize),
     Close,
 }
 
@@ -44,6 +46,7 @@ pub struct ActiveConnection {
     pub auth: SshHandler,
     pub config: SessionConfig,
     pub handle: Arc<Mutex<Arc<Handle<SshHandler>>>>,
+    pub output_id: u32,
     pub shell_tx: mpsc::UnboundedSender<ShellCmd>,
     pub sftp_pool: Arc<Mutex<SftpPool>>,
 }
@@ -207,20 +210,6 @@ impl client::Handler for SshHandler {
     }
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SshOutputEvent {
-    tab_id: String,
-    data: String,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SshClosedEvent {
-    tab_id: String,
-    reason: String,
-}
-
 pub async fn establish_ssh_handle(
     config: &SessionConfig,
     auth: &SshHandler,
@@ -283,19 +272,34 @@ async fn open_shell_channel(
     Ok(channel)
 }
 
-fn emit_terminal_notice(app: &AppHandle, tab_id: &str, text: &str) {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    let _ = app.emit(
-        "ssh:output",
-        SshOutputEvent {
-            tab_id: tab_id.to_string(),
-            data: encoded,
-        },
-    );
+fn emit_terminal_notice(output: &Channel, text: &str) {
+    let _ = output.send(InvokeResponseBody::Raw(text.as_bytes().to_vec()));
+}
+
+fn shell_closed(output: &Channel, reason: String) {
+    let _ = output.send(InvokeResponseBody::Json(
+        serde_json::json!({"reason":reason}).to_string(),
+    ));
+}
+
+#[tauri::command]
+pub async fn ssh_consumed(
+    state: State<'_, AppState>,
+    tab_id: String,
+    output_id: u32,
+    bytes: usize,
+) -> Result<(), String> {
+    if let Some(conn) = state.connections.lock().await.get(&tab_id) {
+        if conn.output_id == output_id {
+            let _ = conn.shell_tx.send(ShellCmd::Consumed(bytes));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn ssh_connect(
+    output: Channel,
     app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
@@ -333,6 +337,7 @@ pub async fn ssh_connect(
         auth,
         config,
         handle: Arc::new(Mutex::new(handle_arc.clone())),
+        output_id: output.id(),
         shell_tx,
         sftp_pool: Arc::new(Mutex::new(SftpPool::new())),
     });
@@ -345,38 +350,45 @@ pub async fn ssh_connect(
     }
 
     drop(pending);
-    // Pre-open SFTP subsystem in background so switching to SFTP pane is instant
-    tokio::spawn(crate::sftp::warmup_sftp(conn.clone()));
 
     // Open PTY + Shell; if the server is SFTP-only and rejects shell, keep the SSH handle alive for SFTP
     let mut channel = match open_shell_channel(&handle_arc, cols, rows).await {
         Ok(ch) => ch,
         Err(e) => {
-            let _ = app.emit(
-                "ssh:shell_closed",
-                SshClosedEvent {
-                    tab_id,
-                    reason: format!("未开启 Shell 通道（SFTP 仍可用）: {e}"),
-                },
-            );
+            shell_closed(&output, format!("未开启 Shell 通道（SFTP 仍可用）: {e}"));
             return Ok(());
         }
     };
 
-    let emit_tab_id = tab_id.clone();
     let mut cur_cols = cols.max(20);
     let mut cur_rows = rows.max(5);
 
     tokio::spawn(async move {
+        let mut in_flight: usize = 0;
         loop {
             let mut user_closed = false;
             let mut last_input = Instant::now();
             let mut output_tail = Vec::new();
             let mut exited = false;
+            let mut buffered = Vec::new();
+            let mut deadline = tokio::time::Instant::now();
             loop {
+                if !buffered.is_empty()
+                    && (buffered.len() >= 65536 || tokio::time::Instant::now() >= deadline)
+                {
+                    in_flight += buffered.len();
+                    if output
+                        .send(InvokeResponseBody::Raw(std::mem::take(&mut buffered)))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
                 tokio::select! {
+                    _ = tokio::time::sleep_until(deadline), if !buffered.is_empty()=>continue,
                     cmd = shell_rx.recv() => {
                         match cmd {
+                            Some(ShellCmd::Consumed(n)) => in_flight=in_flight.saturating_sub(n),
                             Some(ShellCmd::Data(bytes)) => {
                                 if channel.data(&bytes[..]).await.is_err() {
                                     break;
@@ -397,18 +409,15 @@ pub async fn ssh_connect(
                             }
                         }
                     }
-                    msg = channel.wait() => {
+                    msg = channel.wait(), if in_flight < 2 * 1024 * 1024 => {
                         match msg {
                             Some(ChannelMsg::Data { data }) |
                             Some(ChannelMsg::ExtendedData { data, .. }) => {
                                 // The server's idle notice can span multiple SSH packets.
                                 output_tail.extend_from_slice(&data[data.len().saturating_sub(256)..]);
                                 output_tail.drain(..output_tail.len().saturating_sub(256));
-                                let encoded = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
-                                let _ = app.emit("ssh:output", SshOutputEvent {
-                                    tab_id: emit_tab_id.clone(),
-                                    data: encoded,
-                                });
+                                if buffered.is_empty(){ deadline=tokio::time::Instant::now()+Duration::from_millis(5); }
+                                buffered.extend_from_slice(data.as_ref());
                             }
                             Some(ChannelMsg::ExitStatus { .. }) => {
                                 exited = true;
@@ -427,42 +436,50 @@ pub async fn ssh_connect(
                 return;
             }
 
+            if !buffered.is_empty() {
+                in_flight += buffered.len();
+                if output.send(InvokeResponseBody::Raw(buffered)).is_err() {
+                    return;
+                }
+            }
             let idle = idle_disconnect(last_input.elapsed(), &output_tail);
             if idle || exited {
-                crate::logger::log_info("SSH", if idle { "空闲连接断开" } else { "远端 Shell 退出" });
+                crate::logger::log_info(
+                    "SSH",
+                    if idle {
+                        "空闲连接断开"
+                    } else {
+                        "远端 Shell 退出"
+                    },
+                );
                 if idle {
                     conn.idle_disconnected
                         .store(true, std::sync::atomic::Ordering::Release);
                     conn.sftp_pool.lock().await.clear();
                 }
-                let _ = app.emit(
-                    "ssh:shell_closed",
-                    SshClosedEvent {
-                        tab_id: emit_tab_id.clone(),
-                        reason: if idle {
-                            "空闲连接已断开，请点击右侧「重连」".into()
-                        } else {
-                            "远端 Shell 已退出".into()
-                        },
+                shell_closed(
+                    &output,
+                    if idle {
+                        "空闲连接已断开，请点击右侧「重连」".into()
+                    } else {
+                        "远端 Shell 已退出".into()
                     },
                 );
                 return;
             }
 
             emit_terminal_notice(
-                &app,
-                &emit_tab_id,
+                &output,
                 "\r\n\x1b[33m[Shell 连接已断开，正在自动重连...]\x1b[0m\r\n",
             );
 
-            let _ = app.emit("ssh:reconnecting", &emit_tab_id);
+            let _ = output.send(InvokeResponseBody::Json(r#"{"reconnecting":true}"#.into()));
             let mut delay_secs = 2u64;
             let mut attempts = 0;
             loop {
                 attempts += 1;
                 emit_terminal_notice(
-                    &app,
-                    &emit_tab_id,
+                    &output,
                     &format!("{delay_secs} 秒后重连（{attempts}/5）\r\n"),
                 );
                 let sleep = tokio::time::sleep(Duration::from_secs(delay_secs));
@@ -477,12 +494,21 @@ pub async fn ssh_connect(
                                     cur_rows = rows.max(5);
                                 }
                                 Some(ShellCmd::Close) | None => return,
+                                Some(ShellCmd::Consumed(n)) => in_flight=in_flight.saturating_sub(n),
                                 Some(ShellCmd::Data(_)) => {}
                             }
                         }
                     }
                 }
 
+                if app
+                    .state::<crate::store::MasterKeyState>()
+                    .locked
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    shell_closed(&output, "工作区已锁定，解锁后可手动重连".into());
+                    return;
+                }
                 let existing_handle = conn.handle.lock().await.clone();
                 let reopened = match tokio::time::timeout(
                     Duration::from_secs(8),
@@ -505,25 +531,23 @@ pub async fn ssh_connect(
                 match reopened {
                     Ok(new_ch) => {
                         channel = new_ch;
-                        let _ = app.emit("ssh:reconnected", &emit_tab_id);
+                        let _ = output
+                            .send(InvokeResponseBody::Json(r#"{"reconnecting":false}"#.into()));
                         crate::logger::log_info(
                             "SSH",
                             &format!("Shell 自动重连成功 attempt={attempts}"),
                         );
-                        emit_terminal_notice(&app, &emit_tab_id, "\x1b[32m[已自动重连]\x1b[0m\r\n");
+                        emit_terminal_notice(&output, "\x1b[32m[已自动重连]\x1b[0m\r\n");
                         break;
                     }
                     Err(e) => {
                         let stop = attempts >= 5 || e.contains("认证") || e.contains("握手失败");
-                        crate::logger::log_error("SSH", &format!("自动重连失败 attempt={attempts} stop={stop}"));
+                        crate::logger::log_error(
+                            "SSH",
+                            &format!("自动重连失败 attempt={attempts} stop={stop}"),
+                        );
                         if stop {
-                            let _ = app.emit(
-                                "ssh:shell_closed",
-                                SshClosedEvent {
-                                    tab_id: emit_tab_id.clone(),
-                                    reason: format!("自动重连停止：{e}"),
-                                },
-                            );
+                            shell_closed(&output, format!("自动重连停止：{e}"));
                             return;
                         }
                         delay_secs = (delay_secs * 2).min(15);
@@ -602,8 +626,7 @@ fn resolve_private_key_path_with_home(raw: &str, home: Option<&Path>) -> PathBuf
             Some(join_relative_path(home, rest))
         } else if trimmed.len() >= 13
             && trimmed[..13].eq_ignore_ascii_case("%USERPROFILE%")
-            && (trimmed.len() == 13
-                || trimmed[13..].starts_with(['/', '\\']))
+            && (trimmed.len() == 13 || trimmed[13..].starts_with(['/', '\\']))
         {
             Some(join_relative_path(home, &trimmed[13..]))
         } else if let Some(rest) = trimmed
