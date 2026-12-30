@@ -164,47 +164,46 @@ export function SessionPanes({ tabs, activeTab, hidden, measure, connections, sp
                       onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "primary") : undefined}
                     /></Suspense>
                   </div>
+                  {tab.split && showShellSplit && (
+                    <div
+                      key="shell-divider"
+                      className={`sx-divider ${tab.split.stacked ? "vertical" : "horizontal"}`}
+                      onDoubleClick={() => updateSplitRatio(tab.tabId, 50)}
+                      onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+                      onPointerMove={(e) => {
+                        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                        const host = e.currentTarget.parentElement;
+                        if (!host) return;
+                        const r = host.getBoundingClientRect();
+                        const ratio = tab.split!.stacked
+                          ? (e.clientY - r.top) / r.height
+                          : (e.clientX - r.left) / r.width;
+                        updateSplitRatio(tab.tabId, Math.max(20, Math.min(80, ratio * 100)));
+                      }}
+                    />
+                  )}
                   {tab.split && (
-                    <>
-                      {showShellSplit && (
-                        <div
-                          key="shell-divider"
-                          className={`sx-divider ${tab.split.stacked ? "vertical" : "horizontal"}`}
-                          onDoubleClick={() => updateSplitRatio(tab.tabId, 50)}
-                          onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-                          onPointerMove={(e) => {
-                            if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-                            const host = e.currentTarget.parentElement;
-                            if (!host) return;
-                            const r = host.getBoundingClientRect();
-                            const ratio = tab.split!.stacked
-                              ? (e.clientY - r.top) / r.height
-                              : (e.clientX - r.left) / r.width;
-                            updateSplitRatio(tab.tabId, Math.max(20, Math.min(80, ratio * 100)));
-                          }}
-                        />
-                      )}
-                      <div
-                        key={tab.split.paneId}
-                        className="pane-host"
-                        style={showShellSplit ? { flex: "1 1 0%" } : { display: "none" }}
-                      >
-                        <Suspense fallback={null}><TerminalPane
-                          tabId={tab.split.paneId}
-                          session={tab.session}
-                          visible={showShellSplit}
-                          status={tab.split.status}
-                          error={tab.split.error}
-                          connectSeq={tab.split.connectSeq}
-                          onStatusChange={(s, err) => updateSplitStatus(tab.tabId, s, err)}
-                          onReconnect={() => reconnectSplitPane(tab.tabId)}
-                          splitStacked={showShellSplit ? tab.split.stacked : undefined}
-                          onSplit={(stacked) => splitTerminal(tab, stacked)}
-                          onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
-                          onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "secondary") : undefined}
-                        /></Suspense>
-                      </div>
-                    </>
+                    <div
+                      key={tab.split.paneId}
+                      className="pane-host"
+                      style={showShellSplit ? { flex: "1 1 0%" } : { display: "none" }}
+                    >
+                      <Suspense fallback={null}><TerminalPane
+                        tabId={tab.split.paneId}
+                        session={tab.split.session}
+                        visible={showShellSplit}
+                        status={tab.split.status}
+                        error={tab.split.error}
+                        connectSeq={tab.split.connectSeq}
+                        onStatusChange={(s, err) => updateSplitStatus(tab.tabId, s, err)}
+                        onReconnect={() => reconnectSplitPane(tab.tabId)}
+                        splitStacked={showShellSplit ? tab.split.stacked : undefined}
+                        onSplit={(stacked) => splitTerminal(tab, stacked)}
+                        onUnsplit={showShellSplit ? () => unsplitTerminal(tab.tabId) : undefined}
+                        onClose={showShellSplit ? () => closeSplitPane(tab.tabId, "secondary") : undefined}
+                      /></Suspense>
+                    </div>
+
                   )}
                 </div>
               )}
@@ -218,7 +217,7 @@ export function SessionPanes({ tabs, activeTab, hidden, measure, connections, sp
                 />
               )}
               <div
-                key="sftp"
+                key={`sftp-${tab.tabId}`}
                 className="pane-host"
                 style={
                   isSplit

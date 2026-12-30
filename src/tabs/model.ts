@@ -9,8 +9,10 @@ export function createTabId(): string {
   return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function createSessionTab(session: SessionConfig, layout?: Layout): OpenTab {
+export function createSessionTab(session: SessionConfig, layout?: Layout, secondary?: SessionConfig): OpenTab {
   const mode = session.protocol === "ftp" ? "sftp" : layout?.mode || session.defaultMode || "shell";
+  const split = layout?.split;
+  const peer = split?.sessionId ? secondary : session;
   return {
     tabId: createTabId(),
     session,
@@ -18,8 +20,9 @@ export function createSessionTab(session: SessionConfig, layout?: Layout): OpenT
     status: "connecting",
     sftpActivated: mode === "sftp" || !!layout?.splitView,
     splitView: !!layout?.splitView && session.protocol === "ssh",
-    split: layout?.split && session.protocol === "ssh" ? {
-      ...layout.split, paneId: createTabId(), status: "connecting", connectSeq: 1,
+    split: split && session.protocol === "ssh" && peer?.protocol === "ssh" && (!split.sessionId || peer.id === split.sessionId) ? {
+      stacked: split.stacked, ratio: split.ratio, session: peer,
+      paneId: createTabId(), status: "connecting", connectSeq: 1,
     } : undefined,
     connectSeq: 1,
   };

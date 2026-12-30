@@ -7,7 +7,10 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  ExternalLink,
+  Columns2,
+  Rows2,
+  Settings,
+  SquarePlus,
   Folder,
   FolderOpen,
   RefreshCw,
@@ -50,6 +53,7 @@ interface Props {
   groups: string[];
   onConnect: (session: SessionConfig) => void;
   onConnectFavoriteGateway: (session: SessionConfig, key: string) => void;
+  onSplitConnect?: (session: SessionConfig, stacked: boolean) => void;
   onConnectNewTab: (session: SessionConfig) => void;
   onEdit: (session: SessionConfig) => void;
   onMove: (session: SessionConfig, target: SessionDrop) => Promise<void>;
@@ -73,6 +77,7 @@ export function SessionSidebar({
   onConnect,
   onConnectFavoriteGateway,
   onConnectNewTab,
+  onSplitConnect,
   onEdit,
   onRename,
   onMove,
@@ -534,15 +539,26 @@ export function SessionSidebar({
                   onConnectNewTab(target);
                 }}
               >
-                <ExternalLink size={13} />
-                {menu.session.protocol === "jumpserver" ? "重新登录" : "新窗口打开"}
+                <SquarePlus size={13} />
+                {menu.session.protocol === "jumpserver" ? "重新登录" : "新标签页打开"}
               </button>
-              {menu.session.id && <button className="ctx-item" onClick={() => {
-                onToggleFavorite("session:" + menu.session.id);
-                setMenu(null);
-              }}>
-                <Star size={13}/>{favoriteKeys.has("session:" + menu.session.id) ? "取消收藏" : "添加到收藏"}
-              </button>}
+              {menu.session.protocol === "ssh" && (
+                <>
+                  <div className="ctx-sep" />
+                  <button className="ctx-item" disabled={!onSplitConnect} onClick={() => {
+                    setMenu(null);
+                    onSplitConnect?.(menu.session, false);
+                  }}>
+                    <Columns2 size={13} />向右分屏连接
+                  </button>
+                  <button className="ctx-item" disabled={!onSplitConnect} onClick={() => {
+                    setMenu(null);
+                    onSplitConnect?.(menu.session, true);
+                  }}>
+                    <Rows2 size={13} />向下分屏连接
+                  </button>
+                </>
+              )}
               <div className="ctx-sep" />
               {renderNewSubmenu(menu.session.group.trim() || DEFAULT_GROUP)}
               <div className="ctx-sep" />
@@ -568,53 +584,34 @@ export function SessionSidebar({
                 <Copy size={13} />
                 复制
               </button>
+              <button className="ctx-item danger" onClick={() => {
+                setMenu(null);
+                onDelete(menu.session);
+              }}>
+                <Trash2 size={13} />删除
+              </button>
               <div className="ctx-sep" />
-              <button
-                className="ctx-item"
-                onClick={() => {
-                  const target = menu.session;
-                  setMenu(null);
-                  onEdit(target);
-                }}
-              >
-                <Pencil size={13} />
-                属性
+              <button className="ctx-item" onClick={() => {
+                setMenu(null);
+                onEdit(menu.session);
+              }}>
+                <Settings size={13} />属性
               </button>
             </>
           )}
 
-          {menu.kind === "group" && renderNewSubmenu(menu.group)}
-
-          {menu.kind === "blank" && renderNewSubmenu()}
-          <button className="ctx-item" onClick={manageFolders}>
-            <Folder size={13} /> 文件夹管理
-          </button>
-
-          <div className="ctx-sep" />
-          <button
-            className="ctx-item"
-            onClick={() => {
-              setMenu(null);
-              api.openAppDir().catch(console.error);
-            }}
-          >
-            <FolderOpen size={13} />
-            在资源管理器中打开
-          </button>
-
-          {menu.kind === "session" && (
+          {menu.kind !== "session" && (
             <>
+              {renderNewSubmenu(menu.kind === "group" ? menu.group : undefined)}
+              <button className="ctx-item" onClick={manageFolders}>
+                <Folder size={13} /> 文件夹管理
+              </button>
               <div className="ctx-sep" />
-              <button
-                className="ctx-item danger"
-                onClick={() => {
-                  const target = menu.session;
-                  setMenu(null);
-                  onDelete(target);
-                }}
-              >
-                <Trash2 size={13} />
-                删除
+              <button className="ctx-item" onClick={() => {
+                setMenu(null);
+                api.openAppDir().catch(console.error);
+              }}>
+                <FolderOpen size={13} />在资源管理器中打开
               </button>
             </>
           )}

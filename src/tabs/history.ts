@@ -4,7 +4,7 @@ import { favoriteGatewayId } from "../jumpDirect.ts";
 export type Layout = {
   mode: TabMode;
   splitView: boolean;
-  split?: { stacked: boolean; ratio: number };
+  split?: { stacked: boolean; ratio: number; sessionId?: string };
 };
 
 export type ClosedTab =
@@ -26,8 +26,10 @@ export function snapshot(tab: OpenTab, splitView: boolean): ClosedTab | undefine
   const { id, protocol } = tab.session;
   if (!id || protocol === "jumpserver") return;
   const split = tab.split && { stacked: tab.split.stacked, ratio: tab.split.ratio };
+  const sessionId = tab.split?.session.id;
   return { kind: "session", id, protocol, layout: {
-    mode: tab.mode, splitView: splitView && protocol === "ssh", split,
+    mode: tab.mode, splitView: splitView && protocol === "ssh",
+    split: split && sessionId && sessionId !== id ? { ...split, sessionId } : split,
   } };
 }
 

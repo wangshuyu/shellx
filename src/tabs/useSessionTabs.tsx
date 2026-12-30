@@ -30,18 +30,7 @@ interface Options {
 }
 
 export function useSessionTabs({ tabs, setTabs, setActiveTabId, setSessions, markBackupDirty, openGateway }: Options) {
-  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false, preparing?: AbortController, layout?: Layout) => {
-    if (session.protocol === "jumpserver") {
-      openGateway(session, { fresh: forceNew });
-      return;
-    }
-    if (!forceNew) {
-      const existing = tabs.find((t) => t.session.id === session.id);
-      if (existing) {
-        setActiveTabId(existing.tabId);
-        return;
-      }
-    }
+  const resolveSession = useCallback(async (session: SessionConfig, preparing?: AbortController) => {
     let resolved = session;
     if (session.authType === "password" && !session.password) {
       const data = await promptForm(
@@ -90,6 +79,23 @@ export function useSessionTabs({ tabs, setTabs, setActiveTabId, setSessions, mar
         }
       }
     }
+    if (!document.documentElement.dataset.locked && !preparing?.signal.aborted) return resolved;
+  }, [setSessions, markBackupDirty]);
+
+  const openSessionTab = useCallback(async (session: SessionConfig, forceNew = false, preparing?: AbortController, layout?: Layout, secondary?: SessionConfig) => {
+    if (session.protocol === "jumpserver") {
+      openGateway(session, { fresh: forceNew });
+      return;
+    }
+    if (!forceNew) {
+      const existing = tabs.find((t) => t.session.id === session.id);
+      if (existing) {
+        setActiveTabId(existing.tabId);
+        return;
+      }
+    }
+    const resolved = await resolveSession(session, preparing);
+    if (!resolved) return;
     if (preparing) {
       if (preparing.signal.aborted) return;
       setTabs(prev => prev.map(tab => tab.preparing === preparing
@@ -97,11 +103,13 @@ export function useSessionTabs({ tabs, setTabs, setActiveTabId, setSessions, mar
       return true;
     }
     if (document.documentElement.dataset.locked) return;
-    const newTab = createSessionTab(resolved, layout);
+    const splitSession = secondary && await resolveSession(secondary);
+    if (secondary && !splitSession) return;
+    const newTab = createSessionTab(resolved, layout, splitSession);
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.tabId);
     return true;
-  }, [tabs, setTabs, setSessions, setActiveTabId, markBackupDirty, openGateway]);
+  }, [tabs, setTabs, resolveSession, setActiveTabId, openGateway]);
 
 
   const updateTabStatus = useCallback((tabId: string, status: ConnStatus, error?: string) => {
@@ -122,5 +130,5 @@ export function useSessionTabs({ tabs, setTabs, setActiveTabId, setSessions, mar
   }, [setTabs]);
 
 
-  return { openSessionTab, updateTabStatus, reconnectTab };
+  return { resolveSession, openSessionTab, updateTabStatus, reconnectTab };
 }

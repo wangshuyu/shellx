@@ -22,6 +22,7 @@ export interface SessionConfig {
 }
 
 export interface ShellSplitPane {
+  session: SessionConfig;
   paneId: string;
   stacked: boolean;
   ratio: number;

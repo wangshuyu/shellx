@@ -18,7 +18,7 @@ export function useTerminalSplits(tabs: OpenTab[], setTabs: Dispatch<SetStateAct
     );
   }, [setTabs]);
 
-  const splitTerminal = (source: OpenTab, verticallyStacked: boolean) => {
+  const splitTerminal = (source: OpenTab, verticallyStacked: boolean, session = source.session) => {
     setActiveTabId(source.tabId);
     setTabs((prev) =>
       prev.map((t) =>
@@ -31,6 +31,7 @@ export function useTerminalSplits(tabs: OpenTab[], setTabs: Dispatch<SetStateAct
               split: t.split
                 ? { ...t.split, stacked: verticallyStacked }
                 : {
+                    session,
                     paneId: createTabId(),
                     stacked: verticallyStacked,
                     ratio: 50,
@@ -70,6 +71,8 @@ export function useTerminalSplits(tabs: OpenTab[], setTabs: Dispatch<SetStateAct
           ? {
               ...t,
               tabId: promoted.paneId,
+              session: promoted.session,
+              jumpAssetKey: promoted.session === t.session ? t.jumpAssetKey : undefined,
               slotKey: t.slotKey ?? t.tabId,
               status: promoted.status,
               error: promoted.error,

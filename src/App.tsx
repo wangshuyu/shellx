@@ -606,7 +606,9 @@ export default function App() {
     if (target.kind === "gateway") {
       return openGateway(session, { favoriteAssetKey: target.assetKey });
     }
-    const opened = await openSessionTab(session, true, undefined, target.layout);
+    const peerId = target.layout.split?.sessionId;
+    const peer = peerId ? sessions.find(s => s.id === peerId && s.protocol === "ssh") : undefined;
+    const opened = await openSessionTab(session, true, undefined, target.layout, peer);
     return !!opened;
   });
 
@@ -963,6 +965,16 @@ export default function App() {
               groups={existingGroups}
               onConnect={(s) => openSessionTab(s, false)}
               onConnectFavoriteGateway={(s, favoriteAssetKey) => openGateway(s, { favoriteAssetKey })}
+              onSplitConnect={activeTab?.session.protocol === "ssh" && !activeTab.split
+                ? async (session, stacked) => {
+                    const resolved = await connections.resolveSession(session);
+                    const latest = workspace.current;
+                    const source = latest.tabs.find(t => t.tabId === activeTab.tabId);
+                    if (resolved && source && !source.split && latest.activeTabId === source.tabId) {
+                      splits.splitTerminal(source, stacked, resolved);
+                    }
+                  }
+                : undefined}
               onConnectNewTab={(s) => openSessionTab(s, true)}
               onEdit={(s) => {
                 setEditingSession(s);

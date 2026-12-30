@@ -613,6 +613,18 @@ select:focus {
 }
 
 /* Terminal */
+.split-session-label {
+  flex: none;
+  padding: 4px 10px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-strong);
+  font: 12px/16px var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .terminal-wrap {
   flex: 1;
   min-height: 0;

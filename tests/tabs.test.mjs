@@ -10,7 +10,7 @@ const session = { id: "saved", name: "Test", protocol: "ssh", defaultMode: "shel
 
 test("closed tabs store only a reference and layout, never credentials or connection state", () => {
   const tab = createSessionTab(session);
-  tab.split = { paneId: "old", ratio: 43, stacked: true, connectSeq: 9, status: "connected" };
+  tab.split = { session, paneId: "old", ratio: 43, stacked: true, connectSeq: 9, status: "connected" };
   const saved = snapshot(tab, false);
   assert.deepEqual(saved, { kind: "session", id: session.id, protocol: "ssh",
     layout: {mode: "shell", splitView: false, split: {ratio: 43, stacked: true}} });
@@ -82,4 +82,18 @@ test("latency only polls after completion and drops replies for a hidden or clos
   assert.equal(calls,2);
   assert.deepEqual(values,[32]);
   assert.deepEqual([undefined,null,0,12].map(latencyLabel),["测量中","—","<1 ms","12 ms"]);
+});
+
+test("cross-host splits restore by ID without retaining credentials or duplicating the primary", () => {
+  const peer = { ...session, id: "second", password: "peer-secret" };
+  const tab = createSessionTab(session);
+  tab.split = { session: peer, stacked: false, ratio: 55, paneId: "old" };
+  const { layout } = snapshot(tab, false);
+  assert.deepEqual(layout.split, { sessionId: peer.id, stacked: false, ratio: 55 });
+  assert.equal(createSessionTab(session, layout).split, undefined);
+  assert.equal(createSessionTab(session, layout, session).split, undefined);
+  const restored = createSessionTab(session, layout, { ...peer, password: "updated" });
+  assert.equal(restored.split.session.password, "updated");
+  assert.equal(restored.split.session.id, peer.id);
+  assert.equal(restored.session.id, session.id);
 });

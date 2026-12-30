@@ -517,6 +517,11 @@ export function TerminalPane({
   const menuTop = Math.min(ctxMenu?.y ?? 0, Math.max(8, window.innerHeight - menuHeight));
   return (
     <div className="pane-slot" style={{ display: visible ? "flex" : "none" }}>
+      {splitStacked !== undefined && (
+        <div className="split-session-label" title={session.name}>
+          {session.username}@{session.host}:{session.port}
+        </div>
+      )}
       {reconnecting && (
         <div className="terminal-banner">
           正在自动重连
