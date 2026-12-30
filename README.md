@@ -38,7 +38,7 @@
   - Multi-tab workspace with seamless switching between **Shell** and **SFTP** views for the same SSH session.
 - **Security & Master Password**
   - A master password is optional locally and required for new cloud backups. New passwords require at least 8 characters. Argon2id protects the data key, and AES-256-GCM protects credentials. Legacy PBKDF2 passwords still unlock the app. Those with at least 8 characters upgrade on unlock. Change a shorter password before creating backups.
-  - Unlock once after startup or locking. Hiding to the tray keeps the session unlocked by default. Use the toolbar, tray menu or Ctrl+Shift+L to lock. Windows session lock is enabled by default. Locking on hide and idle locking are optional. Existing connections and active queues retain their runtime state.
+  - Unlock once after startup or locking. Hiding to the tray keeps the session unlocked by default. Use the toolbar, tray menu or Ctrl+Shift+L to lock. Locking ShellX when Windows locks is off by default. Locking on hide and idle locking are optional. Existing connections and active queues retain their runtime state.
   - Generate an optional local recovery key in settings and save it offline. After resetting the master password from the lock screen, generate a new recovery key and update the backup.
   - A busy tab can stay open in the background or stop before closing. Exit and updates can wait for transfers. Local sessions and settings use atomic replacement and keep a previous valid copy for startup recovery.
 - **GitHub Cloud Backup**

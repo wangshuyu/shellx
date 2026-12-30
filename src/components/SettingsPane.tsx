@@ -143,7 +143,7 @@ export function SettingsPane({
     terminalCursorStyle: "block",
     terminalCopyOnSelect: true,
     terminalRightClickPaste: false,
-    lockOnWindows: true, lockOnHide: false, idleLockMinutes: 0,
+    lockOnWindows: false, lockOnHide: false, idleLockMinutes: 0,
   });
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 

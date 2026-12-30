@@ -113,7 +113,7 @@ pub struct AppSettings {
     pub terminal_copy_on_select: bool,
     #[serde(default)]
     pub terminal_right_click_paste: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub lock_on_windows: bool,
     #[serde(default)]
     pub lock_on_hide: bool,
@@ -153,7 +153,7 @@ impl Default for AppSettings {
             terminal_cursor_style: default_terminal_cursor_style(),
             terminal_copy_on_select: true,
             terminal_right_click_paste: false,
-            lock_on_windows: true,
+            lock_on_windows: false,
             lock_on_hide: false,
             idle_lock_minutes: 0,
         }
@@ -415,6 +415,15 @@ pub async fn check_for_updates(
         ),
     );
     Ok(result)
+}
+
+#[test]
+fn windows_lock_is_opt_in() {
+    assert!(!AppSettings::default().lock_on_windows);
+    let missing: AppSettings = serde_json::from_str("{}").unwrap();
+    assert!(!missing.lock_on_windows);
+    let enabled: AppSettings = serde_json::from_str(r#"{"lockOnWindows":true}"#).unwrap();
+    assert!(enabled.lock_on_windows);
 }
 
 #[cfg(test)]
