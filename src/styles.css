@@ -393,6 +393,7 @@ select:focus {
   background: #262626;
 }
 
+.sidebar-tree .group-header:focus,
 .sidebar-tree .session-item:focus {
   background: var(--bg-active);
   outline: 1px solid var(--accent);

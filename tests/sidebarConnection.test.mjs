@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sidebarConnection } from "../src/sidebarConnection.ts";
+import { sidebarConnection, sidebarDelete } from "../src/sidebarConnection.ts";
 
 test("a sidebar double-click connects once and a single click only focuses", () => {
   let calls = 0;
@@ -25,4 +25,18 @@ test("Enter connects once, ignoring key repeat and child controls", () => {
   assert.equal(calls, 1);
   row.onClick({ ...event, detail: 0 });
   assert.equal(calls, 2);
+});
+
+test("only plain Delete on the focused sidebar row requests confirmation once", () => {
+  const target = {};
+  let prompts = 0;
+  const event = { target, currentTarget: target, key: "Delete", preventDefault() {}, stopPropagation() {} };
+  const confirm = () => prompts++;
+  for (const patch of [{target: {}}, {repeat: true}, {ctrlKey: true}, {shiftKey: true},
+    {altKey: true}, {metaKey: true}, {key: "Backspace"}]) {
+    sidebarDelete({...event, ...patch}, confirm);
+  }
+  assert.equal(prompts, 0);
+  sidebarDelete(event, confirm);
+  assert.equal(prompts, 1);
 });

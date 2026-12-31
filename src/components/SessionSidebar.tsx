@@ -1,5 +1,5 @@
 import { TreeIcon } from "./TreeIcon";
-import { sidebarConnection } from "../sidebarConnection";
+import { sidebarConnection, sidebarDelete } from "../sidebarConnection";
 import { createPortal } from "react-dom";
 import { useJumpDirectory, type JumpControls } from "./JumpDirectory";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -326,6 +326,10 @@ export function SessionSidebar({
     return entries;
   }, [sessions, groups, keyword, dragging, gateway, directory.count]);
 
+  const deleteKey = (confirm: () => void) => (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!menu && !renaming && !dragging && !moving) sidebarDelete(event, confirm);
+  };
+
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -413,6 +417,7 @@ export function SessionSidebar({
                   if (dragged.current) event.stopPropagation();
                 }}>
                 {item ? <div className="session-item favorite-row"
+                  onKeyDownCapture={deleteKey(() => onDelete(item))}
                   {...sidebarConnection(item.host, () => connectSession(item))}
                   onContextMenu={e => {
                     e.preventDefault();
@@ -442,6 +447,8 @@ export function SessionSidebar({
               >
                 <div
                   className="group-header"
+                  tabIndex={0}
+                  onKeyDownCapture={group === DEFAULT_GROUP ? undefined : deleteKey(() => onManageGroups({ kind: "delete", group }))}
                   onClick={() => toggleGroup(group)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -462,6 +469,7 @@ export function SessionSidebar({
                       ref={isGateway(item) ? gatewayRow : undefined}
                       className={dragging === item.id ? "session-item drag-source" : "session-item"}
                       data-session-id={item.id}
+                      onKeyDownCapture={item.id ? deleteKey(() => onDelete(item)) : undefined}
                       data-insert={drop?.anchorId === item.id ? (drop.after ? "after" : "before") : undefined}
                       onPointerDown={(event) => {
                         dragged.current = false;

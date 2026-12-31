@@ -16,3 +16,11 @@ export function sidebarConnection(label: string, connect: () => void) {
     },
   };
 }
+
+export function sidebarDelete(event: KeyboardEvent<HTMLElement>, confirm: () => void) {
+  if (event.key !== "Delete" || event.target !== event.currentTarget || event.repeat ||
+      event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  event.stopPropagation();
+  confirm();
+}
