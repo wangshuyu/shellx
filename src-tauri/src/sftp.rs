@@ -238,7 +238,7 @@ pub async fn transfer_stat(
     tab_id: String,
     path: String,
     local: bool,
-) -> Result<(u64, u64), String> {
+) -> Result<(u64, u64, Option<String>), String> {
     if local {
         let m = tokio::fs::symlink_metadata(path)
             .await
@@ -252,10 +252,13 @@ pub async fn transfer_stat(
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |t| t.as_secs()),
+            None,
         ));
     }
     if ftp {
-        return crate::ftp::transfer_stat(ftp_state, tab_id, path).await;
+        return crate::ftp::transfer_stat(ftp_state, tab_id, path)
+            .await
+            .map(|(size, modified)| (size, modified, None));
     }
     let conn = get_connection(&state, &tab_id).await?;
     let sftp = get_or_open_sftp(&conn).await?;
@@ -269,6 +272,7 @@ pub async fn transfer_stat(
     Ok((
         m.size.ok_or("无法校验目标文件大小")?,
         m.mtime.unwrap_or_default() as u64,
+        m.permissions.map(|mode| format_unix_mode(mode, false)),
     ))
 }
 

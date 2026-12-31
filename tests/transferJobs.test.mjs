@@ -238,3 +238,26 @@ test("1,000 replacements use one listing and recheck each destination before ins
   assert.ok(!renamed.has("/dst/789"));
   assert.ok(renamed.has("/dst/999"));
 });
+
+test("diff replacement checks only the selected destination in either direction", async () => {
+  const replace = file("a", "/dst/a");
+  for (const to of ["remote", "local"]) {
+    const opts = {
+      ...options, replace, to, from: to === "remote" ? "local" : "remote",
+      list: unexpected,
+      stat: async path => {
+        assert.equal(path, replace.path);
+        return [3, 1, to === "remote" ? "-rw-------" : null];
+      },
+    };
+    const [job] = await buildJobs([file("a")], opts, unexpected);
+    assert.equal(job.dst, replace.path);
+    assert.equal(job.existing.permissions, to === "remote" ? "-rw-------" : replace.permissions);
+    for (const changed of [[4, 1], [3, 2]]) {
+      await assert.rejects(buildJobs([file("a")], {
+        ...opts, stat: async () => [...changed, replace.permissions],
+      }, unexpected), /目标文件已变化/);
+    }
+    await assert.rejects(buildJobs([file("a")], { ...opts, base: "/other" }, unexpected), /目标路径已变化/);
+  }
+});

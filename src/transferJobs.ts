@@ -5,7 +5,7 @@ import type { DirListing, FileEntry } from "./types";
 export type Kind = "local" | "remote";
 export type Options = {
   batch?: string;
-  stat?: (path: string) => Promise<[number, number]>;
+  stat?: (path: string) => Promise<[number, number, (string | null)?]>;
   tab: string;
   ftp: boolean;
   from: Kind;
@@ -83,7 +83,17 @@ export async function buildJobs(
   }
   async function visit(files: FileEntry[], base: string, parents: string[], exists: boolean, depth = 0) {
     await o.check();
-    const targets = exists ? (await o.list(o.to, base, true)).entries : [];
+    let targets: FileEntry[] = [];
+    const target = o.replace;
+    if (depth === 0 && target && !o.ftp && o.stat && files.length === 1 && !files[0].isDir) {
+      const dst = join(base, safeName(files[0].name, o.to));
+      if (key(dst) !== key(target.path)) throw Error("目标路径已变化，请重新对比");
+      const [size, modified, permissions] = await o.stat(target.path);
+      if (o.to === "remote" && !permissions) throw Error("无法校验目标文件权限，请重新对比");
+      targets = [{ ...target, size, modified, permissions: permissions ?? target.permissions }];
+    } else if (exists) {
+      targets = (await o.list(o.to, base, true)).entries;
+    }
     const byName = new Map(targets.map((f) => [key(f.name), f]));
     const used = new Set(byName.keys());
     const planned = new Set<string>();

@@ -29,7 +29,7 @@ export const fileApi = (batch?: string, batchTab?: string) => ({
     text = false,
   ) => invoke<string>("read_comparison_file", { batch, tabId, protocol, path, expectedSize, text }),
   transferStat: (tabId: string, path: string, local: boolean, ftp: boolean) =>
-    invoke<[number, number]>("transfer_stat", { batch, tabId, path, local, ftp }, true),
+    invoke<[number, number, string | null]>("transfer_stat", { batch, tabId, path, local, ftp }, true),
   sftpList: (tabId: string, path: string, background = false) => invoke<DirListing>("sftp_list", { batch, tabId, path }, background),
   sftpMkdir: (tabId: string, path: string) => invoke<void>("sftp_mkdir", { batch, tabId, path }),
   sftpRename: (tabId: string, oldPath: string, newPath: string) =>

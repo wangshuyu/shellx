@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Columns2, X } from "lucide-react";
 import { api } from "../api";
+import { diagnostic, tabRef } from "../diagnostics";
 import { buildTextDiff, type DiffRow } from "../textDiff";
 import type { FileEntry } from "../types";
 import "./FileDiffDialog.css";
@@ -95,7 +96,9 @@ export function FileDiffDialog({ tabId, sources, onTransfer, onClose }: Props) {
         title: "确认传输", kind: "warning", okLabel: "覆盖并传输", cancelLabel: "取消",
       });
       if (!confirmed || !dialog.current?.open) return;
+      const start = performance.now();
       const latest = await readPair(tabId, sources);
+      const checked = performance.now();
       if (!dialog.current?.open) return;
       if (latest.some((text, i) => text !== preview.current[i])) {
         setResult(undefined);
@@ -104,7 +107,10 @@ export function FileDiffDialog({ tabId, sources, onTransfer, onClose }: Props) {
       }
       await onTransfer(from);
       copied = true;
+      const transferred = performance.now();
       const [left, right] = await readPair(tabId, sources, sources[from].entry.size);
+      const verified = performance.now();
+      diagnostic("TRANSFER", `diff${tabRef(tabId)} from=${from} checkMs=${Math.round(checked - start)} transferMs=${Math.round(transferred - checked)} verifyMs=${Math.round(verified - transferred)} ms=${Math.round(verified - start)}`);
       setCurrent(0);
       setResult(buildTextDiff(left, right));
       setNotice(left === right ? `${direction} 传输完成` : "传输后文件仍有差异，请重新打开对比");

@@ -516,6 +516,7 @@ export function SftpPane({
     return () => clearTimeout(timer);
   }, [visible, directoryCache]);
   const requests = useRef({ Local: 0, Remote: 0 });
+  const refreshQueue = useRef({ Local: Promise.resolve(), Remote: Promise.resolve() });
   useEffect(() => {
     setLoadingLocal(false);
     setLoadingRemote(false);
@@ -935,7 +936,9 @@ export function SftpPane({
           requests.current[side] === request &&
           (forward ? remotePathRef : localPathRef).current === base &&
           (forward ? rightKindRef : leftKindRef).current === to;
-        if (atDestination()) {
+        const refresh = async () => {
+          if (!atDestination()) return;
+          const start = performance.now();
           try {
             const fresh = await listDirectory(to, base, true);
             if (atDestination()) {
@@ -944,8 +947,14 @@ export function SftpPane({
             }
           } catch (e) {
             if (atDestination()) setErr(`刷新传输结果失败：${String(e)}`);
+          } finally {
+            if (replaceTarget) diagnostic("TRANSFER", `${trace} refresh ms=${Math.round(performance.now() - start)}`);
           }
-        }
+        };
+        // Merge successive writes in order even if a previous listing is slow.
+        const pending = refreshQueue.current[side].then(refresh);
+        refreshQueue.current[side] = pending;
+        if (!replaceTarget) await pending;
       }
     }
   };
@@ -967,38 +976,29 @@ export function SftpPane({
   const transferDifferences = (side: "local" | "remote", entries: FileEntry[]) =>
     transferBetween(side, entries, undefined, true);
   const handleDownloadMany = (entries: FileEntry[]) => transferBetween("remote", entries);
-  const handleUpload = (entry: FileEntry) => handleUploadMany([entry]);
-  const handleDownload = (entry: FileEntry) => handleDownloadMany([entry]);
-
-  const filePairs = useMemo(() => {
-    if (!compare && !ctxMenu?.entry) return new Map<string, [DiffSource, DiffSource]>();
-    const right = new Map(remoteEntries.filter((e) => !e.isDir).map((e) => [e.name, e]));
-    const pairs = new Map<string, [DiffSource, DiffSource]>();
+  const findPair = (side: "local" | "remote", entry: FileEntry): [DiffSource, DiffSource] | undefined => {
+    if (entry.isDir) return;
+    const opposite = side === "local" ? remoteEntries : localEntries;
+    const peer = opposite.find(other => !other.isDir && other.name === entry.name);
+    if (!peer) return;
     const remoteProtocol = isFtp ? "ftp" : "sftp";
-    for (const entry of localEntries) {
-      const other = right.get(entry.name);
-      if (!entry.isDir && other) {
-        pairs.set(entry.name, [
-          { entry, protocol: leftKind === "local" ? "local" : remoteProtocol },
-          { entry: other, protocol: rightKind === "local" ? "local" : remoteProtocol },
-        ]);
-      }
-    }
-    return pairs;
-  }, [localEntries, remoteEntries, leftKind, rightKind, isFtp, compare, !!ctxMenu?.entry]);
+    return [
+      { entry: side === "local" ? entry : peer, protocol: leftKind === "local" ? "local" : remoteProtocol },
+      { entry: side === "remote" ? entry : peer, protocol: rightKind === "local" ? "local" : remoteProtocol },
+    ];
+  };
 
   const openEntry = (side: "local" | "remote", entry: FileEntry) => {
     if (entry.isDir) return enterDir(side, entry);
-    const pair = compare && filePairs.get(entry.name);
-    if (pair) return setDiffSources(pair);
-    return side === "local" ? handleUpload(entry) : handleDownload(entry);
+    const pair = findPair(side, entry);
+    const setErr = side === "local" ? setLocalError : setRemoteError;
+    if (!pair) return setErr("另一侧没有同名文件，无法对比。如需传输，请右键选择传输。");
+    setErr(null);
+    setDiffSources(pair);
   };
 
-  const entryTitle = (entry: FileEntry) => {
-    if (entry.isDir) return "双击进入目录";
-    if (compare && filePairs.has(entry.name)) return "双击对比文件内容，右键可传输";
-    return "双击传输到另一侧，右键更多操作";
-  };
+  const entryTitle = (entry: FileEntry) =>
+    entry.isDir ? "双击进入目录" : "双击对比两侧同名文件，右键可传输";
 
   const navigatePair = async (left: string, right: string, parents: SyncParent[]) => {
     if (syncing.current || loadingLocal || loadingRemote) return;
@@ -1371,7 +1371,7 @@ export function SftpPane({
   const selected = ctxMenu?.side === "local" ? selectedLeft : selectedRight;
   const ctxTargets = !ctxMenu?.entry ? [] : selected.length ? selected : [ctxMenu.entry];
   const transferState = task.current === "pause" || task.current === "cancel" ? activity : "";
-  const contextPair = ctxTargets.length === 1 ? filePairs.get(ctxTargets[0].name) : undefined;
+  const contextPair = ctxMenu && ctxTargets.length === 1 ? findPair(ctxMenu.side, ctxTargets[0]) : undefined;
 
   return (
     <div className="pane-slot" style={{ display: visible ? "flex" : "none" }}>
